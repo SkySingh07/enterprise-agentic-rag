@@ -4,9 +4,9 @@ A production-style technical documentation assistant designed to answer question
 
 ## Current Development Status
 
-**Active Stage:** Phase 2F - Embedding Generation
+**Active Stage:** Phase 2G - Pinecone Vector Storage
 
-Implemented through Phase 2F:
+Implemented through Phase 2G:
 - Reproducible Python 3.11.15 environment managed via `uv` (`pyproject.toml` and `uv.lock`), including CPU-only PyTorch routing (`https://download.pytorch.org/whl/cpu`), `sentence-transformers`, `pinecone`, and optional `[ingest]` (`llama-cloud`).
 - Centralized, validated application configuration using Pydantic Settings (`config/settings.py`) covering Phase 1 core settings and Phase 2 ingestion/embedding/Pinecone defaults (`220` payload tokens, `30` nominal overlap, `384` dims, `cosine`, `cost_effective` LlamaParse tier, `2026-11-19` LlamaParse version, `26214400` max document bytes).
 - Structured UTC JSON logging (`src/logging.py`) integrating `structlog` and Python's standard `logging` with `request_id` context isolation and secret/privacy redaction.
@@ -14,9 +14,10 @@ Implemented through Phase 2F:
 - Deterministic Phase 2D document parsing (`src/ingestion/parser.py`) supporting local UTF-8 Markdown/plain-text extraction (`LocalTextParser`) and explicit-opt-in, deadline-bounded LlamaCloud PDF parsing (`LlamaCloudPdfParser`) producing immutable `ParsedDocument` and `ParsedSegment` contracts.
 - Tokenizer-aware Phase 2E chunking (`src/ingestion/tokenizer.py`, `src/ingestion/chunker.py`) featuring lazy, offline-default fast-tokenizer inspection without loading weights (`HuggingFaceFastTokenizer`), MiniLM 256-token sequence ceiling verification, whole-segment offset proposals with untruncated candidate re-tokenization, guaranteed forward progress, and interval-based runtime non-whitespace coverage verification producing immutable `ChunkedDocument` and `DocumentChunk` records.
 - Verified CPU-only Phase 2F embedding generation (`src/ingestion/embedder.py`) featuring lazy offline-default `SentenceTransformerEmbedder`, strict SafeTensors (`use_safetensors=True`), commit-matched snapshot and `modules.json` architecture validation, pre-flight `SentenceTransformer.preprocess(..., processing_kwargs={"text": {"truncation": False}})` checks (batch dimensions, `pad_token_id`, masks, token IDs, and runtime version parity), `torch.inference_mode()`, centralized `math.hypot` L2 normalization, distinct `parameter_dtype` / output dtype tracking, and immutable `EmbeddedDocument` and `EmbeddedChunk` records.
+- Default-deny Phase 2G Pinecone vector storage (`src/ingestion/vector_store.py`) implementing lazy client initialization (`allow_live_api=False`, `RetryConfig(max_retries=0)`), pre-write index/schema/HTTPS-host validation, canonical SHA-256 ingestion fingerprints and `{document_id}__{fingerprint}__{chunk_index:05d}` IDs, deeply immutable metadata/vectors, byte-budgeted sequential upserts (`batch_size=50`, `<= 1,800,000` bytes), URI-budgeted eventual-consistency fetch verification, explicit ID-only deletion, and structured failure recovery state.
 - Isolated offline unit test suite (`tests/unit/`) with Pytest markers (`local_model`, `integration`) excluded by default unless explicitly opted in.
 
-Future capabilities described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (Pinecone indexing, ingestion registry, Baseline RAG, FlashRank reranking, LangGraph orchestration, NeMo Guardrails, Portkey gateway, RAGAS evaluation, FastAPI, and Streamlit) are planned for subsequent phases and are not yet implemented.
+Future capabilities described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (Phase 2H ingestion registry & orchestration, Baseline RAG, FlashRank reranking, LangGraph orchestration, NeMo Guardrails, Portkey gateway, RAGAS evaluation, FastAPI, and Streamlit) are planned for subsequent phases and are not yet implemented.
 
 ## Prerequisites
 
@@ -100,12 +101,13 @@ enterprise-agentic-rag/
 │   ├── logging.py            # Structured JSON logging & secret redaction
 │   └── ingestion/
 │       ├── __init__.py
-│       ├── models.py         # Manifest, discovery, parsed, and chunk Pydantic models
+│       ├── models.py         # Manifest, discovery, parsed, chunk, and vector Pydantic models
 │       ├── discovery.py      # Path-safe local discovery, SHA-256 hashing & verified reads
 │       ├── parser.py         # Local UTF-8 & opt-in LlamaCloud PDF parsing
 │       ├── tokenizer.py      # Lazy offline-default fast tokenizer adapter & ceiling checks
 │       ├── chunker.py        # Segment-aware sliding-window chunker & coverage check
-│       └── embedder.py       # Offline-default CPU embeddings, pre-flight & L2 norm
+│       ├── embedder.py       # Offline-default CPU embeddings, pre-flight & L2 norm
+│       └── vector_store.py   # Default-deny Pinecone batch upsert, fetch verify & deletion
 └── tests/
     ├── __init__.py
     ├── conftest.py           # Isolated environment and logging fixtures
@@ -117,5 +119,6 @@ enterprise-agentic-rag/
         ├── test_document_discovery.py # Discovery security, hashing & consistency tests
         ├── test_parser.py             # Offline parser routing, LlamaCloud mocks & limits tests
         ├── test_chunker.py            # Offline tokenizer, chunking, budget & coverage tests
-        └── test_embedder.py           # Offline embedder pre-flight, norm & privacy tests
+        ├── test_embedder.py           # Offline embedder pre-flight, norm & privacy tests
+        └── test_vector_store.py       # Offline Pinecone batching, verify & recovery tests
 ```

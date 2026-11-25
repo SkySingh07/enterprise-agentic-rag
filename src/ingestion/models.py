@@ -1,17 +1,21 @@
-"""Pydantic models, provenance contracts, and typed errors for Phases 2C–2F.
+"""Pydantic models, provenance contracts, and typed errors for Phases 2C–2G.
 
 This module defines immutable contracts and typed exceptions for Phase 2C
 discovery/provenance, Phase 2D document parsing, Phase 2E tokenizer-aware
-chunking, and Phase 2F CPU embeddings (no Pinecone or registry internals).
-All model validators operate strictly in memory without filesystem or network I/O.
+chunking, Phase 2F CPU embeddings, and Phase 2G Pinecone vector storage contracts
+(no registry internals). All model validators operate strictly in memory without
+filesystem or network I/O.
 """
 
 from __future__ import annotations
 
+import json
 import math
 import re
+from collections.abc import Mapping
 from datetime import UTC, date, datetime
 from pathlib import Path, PurePosixPath
+from types import MappingProxyType
 from typing import Annotated, Any, Literal, Self
 from urllib.parse import urlsplit
 
@@ -20,6 +24,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PlainSerializer,
     StrictBool,
     StrictInt,
     field_validator,
@@ -102,6 +107,46 @@ class EmbeddingError(IngestionError):
 
 class EmbeddingModelCacheMissError(EmbeddingError):
     """Raised when cached offline embedding model artifacts are absent."""
+
+
+class VectorStoreError(IngestionError):
+    """Raised when Pinecone validation, connection, write, or deletion fails."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        recovery: VectorOperationRecoveryDetail | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.recovery = recovery
+
+
+class VectorStoreAuthError(VectorStoreError):
+    """Raised when live Pinecone access is unauthorized or credentials are invalid."""
+
+
+class VectorStorePartialWriteError(VectorStoreError):
+    """Raised when one or more batches succeeded before a confirmed later rejection."""
+
+
+class VectorStoreAmbiguousWriteError(VectorStoreError):
+    """Raised when a remote write/delete fails with an uncertain server outcome."""
+
+
+class VectorStoreVerificationError(VectorStoreError):
+    """Raised when bounded fetch verification detects missing or mismatched vectors."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        missing_ids: tuple[str, ...] = (),
+        mismatched_ids: tuple[str, ...] = (),
+    ) -> None:
+        super().__init__(message)
+        self.missing_ids = missing_ids
+        self.mismatched_ids = mismatched_ids
 
 
 def _reject_bool_int(value: Any, *, field_name: str = "integer field") -> Any:
@@ -1326,3 +1371,680 @@ class EmbeddedDocument(BaseModel):
                 )
 
         return self
+
+
+_VECTOR_ID_MAX_LEN = 512
+_NAMESPACE_MAX_LEN = 512
+_SAFE_JS_INT_MIN = -(2**53 - 1)
+_SAFE_JS_INT_MAX = 2**53 - 1
+_PINECONE_METADATA_MAX_KEY_BYTES = 64
+_PINECONE_METADATA_MAX_BYTES = 40_960
+_PINECONE_MAX_BATCH_RECORDS = 1000
+_PINECONE_MAX_REQUEST_BYTES = 1_800_000
+_VECTOR_NORM_TOLERANCE = 1e-4
+
+_REQUIRED_VECTOR_METADATA_KEYS = frozenset(
+    {
+        "document_id",
+        "domain",
+        "title",
+        "source_url",
+        "content_hash_sha256",
+        "ingestion_fingerprint",
+        "chunk_index",
+        "segment_index",
+        "char_start",
+        "char_end",
+        "text",
+        "embedding_model_name",
+    }
+)
+_OPTIONAL_VECTOR_METADATA_KEYS = frozenset(
+    {"source_version", "page_number", "embedding_model_revision"}
+)
+_EXACT_INT_METADATA_KEYS = frozenset(
+    {"chunk_index", "segment_index", "char_start", "char_end", "page_number"}
+)
+
+MetadataScalar = str | int | float | bool | tuple[str, ...]
+
+
+def _serialize_immutable_metadata(
+    mapping: MappingProxyType[str, Any],
+) -> dict[str, Any]:
+    return {k: (list(v) if isinstance(v, tuple) else v) for k, v in mapping.items()}
+
+
+ImmutableMetadata = Annotated[
+    MappingProxyType[str, MetadataScalar],
+    PlainSerializer(_serialize_immutable_metadata, return_type=dict[str, Any]),
+]
+
+
+def _validate_ascii_identifier(value: Any, *, max_len: int, field_name: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be a string")
+    if not value or value != value.strip():
+        raise ValueError(f"{field_name} must be non-empty without outer whitespace")
+    if len(value) > max_len:
+        raise ValueError(f"{field_name} exceeds maximum length of {max_len}")
+    if not value.isascii() or "\x00" in value:
+        raise ValueError(f"{field_name} must contain safe printable ASCII characters")
+    return value
+
+
+def _validate_https_index_host(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("index_host must be a non-empty string")
+    candidate = value.strip()
+    if any(ch.isspace() or ord(ch) < 32 for ch in candidate):
+        raise ValueError("index_host contains unsafe whitespace or control characters")
+    parsed = urlsplit(candidate)
+    if parsed.scheme != "https":
+        raise ValueError("index_host must use https scheme")
+    if (
+        not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        raise ValueError("index_host must include host without embedded credentials")
+    if "@" in parsed.netloc:
+        raise ValueError("index_host must not contain userinfo '@' delimiter")
+    if parsed.query or parsed.fragment or parsed.path not in ("", "/"):
+        raise ValueError("index_host must not include path, query, or fragment")
+    port_suffix = f":{parsed.port}" if parsed.port is not None else ""
+    return f"https://{parsed.hostname}{port_suffix}"
+
+
+def _validate_unique_vector_id_tuple(
+    values: Any, *, field_name: str
+) -> tuple[str, ...]:
+    if isinstance(values, (str, bytes)) or not hasattr(values, "__iter__"):
+        raise ValueError(f"{field_name} must be a sequence of vector IDs")
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in values:
+        vid = _validate_ascii_identifier(
+            item, max_len=_VECTOR_ID_MAX_LEN, field_name=field_name
+        )
+        if vid in seen:
+            raise ValueError(f"Duplicate vector_id detected in {field_name}")
+        seen.add(vid)
+        cleaned.append(vid)
+    return tuple(cleaned)
+
+
+VectorFailureClassification = Literal[
+    "confirmed_rejection",
+    "ambiguous_transport",
+    "ambiguous_response",
+    "deadline_before_submit",
+    "late_confirmed_deadline",
+    "post_confirmation_error",
+    "auth_rejected",
+]
+
+
+class VectorOperationRecoveryDetail(BaseModel):
+    """Structured non-sensitive state for partial/ambiguous write or delete failures."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
+
+    operation: Literal["upsert", "delete"]
+    index_name: str = Field(min_length=1, max_length=45, pattern=r"^[a-z0-9-]+$")
+    index_host: str
+    namespace: str
+    confirmed_vector_ids: tuple[str, ...] = ()
+    uncertain_or_failed_vector_ids: tuple[str, ...] = ()
+    unattempted_vector_ids: tuple[str, ...] = ()
+    failed_batch_index: StrictInt = Field(ge=0)
+    classification: VectorFailureClassification
+
+    @field_validator("index_host", mode="before")
+    @classmethod
+    def _check_host(cls, value: Any) -> str:
+        return _validate_https_index_host(value)
+
+    @field_validator("namespace", mode="before")
+    @classmethod
+    def _check_namespace(cls, value: Any) -> str:
+        return _validate_ascii_identifier(
+            value, max_len=_NAMESPACE_MAX_LEN, field_name="namespace"
+        )
+
+    @field_validator(
+        "confirmed_vector_ids",
+        "uncertain_or_failed_vector_ids",
+        "unattempted_vector_ids",
+        mode="before",
+    )
+    @classmethod
+    def _check_id_groups(cls, value: Any) -> tuple[str, ...]:
+        return _validate_unique_vector_id_tuple(value, field_name="recovery vector IDs")
+
+    @field_validator("failed_batch_index", mode="before")
+    @classmethod
+    def _reject_bool_batch_idx(cls, value: Any) -> Any:
+        return _reject_bool_int(value, field_name="failed_batch_index")
+
+    @model_validator(mode="after")
+    def _require_disjoint_sets(self) -> Self:
+        c_set = set(self.confirmed_vector_ids)
+        u_set = set(self.uncertain_or_failed_vector_ids)
+        r_set = set(self.unattempted_vector_ids)
+        if (c_set & u_set) or (c_set & r_set) or (u_set & r_set):
+            raise ValueError("Recovery vector ID groups must be mutually disjoint")
+        if self.classification == "deadline_before_submit":
+            if u_set:
+                raise ValueError(
+                    "deadline_before_submit must not mark unsubmitted IDs as "
+                    "uncertain_or_failed"
+                )
+            if not r_set:
+                raise ValueError(
+                    "deadline_before_submit requires unattempted_vector_ids"
+                )
+        elif self.classification in (
+            "late_confirmed_deadline",
+            "post_confirmation_error",
+        ):
+            if u_set:
+                raise ValueError(
+                    f"{self.classification} must not mark confirmed IDs as uncertain"
+                )
+            if not c_set:
+                raise ValueError(f"{self.classification} requires confirmed_vector_ids")
+        elif not u_set:
+            raise ValueError(
+                "uncertain_or_failed_vector_ids must contain at least one ID"
+            )
+        return self
+
+
+class VectorStoreConfigSnapshot(BaseModel):
+    """Immutable snapshot of Pinecone target configuration and operational limits."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
+
+    provider: Literal["pinecone"] = "pinecone"
+    index_name: str = Field(min_length=1, max_length=45, pattern=r"^[a-z0-9-]+$")
+    index_host: str | None = None
+    namespace: str
+    dimension: Literal[384] = 384
+    metric: Literal["cosine"] = "cosine"
+    batch_size: StrictInt = Field(default=50, ge=1, le=_PINECONE_MAX_BATCH_RECORDS)
+    max_request_bytes: StrictInt = Field(
+        default=_PINECONE_MAX_REQUEST_BYTES,
+        ge=1024,
+        le=2_000_000,
+    )
+    max_metadata_bytes: StrictInt = Field(
+        default=_PINECONE_METADATA_MAX_BYTES,
+        ge=256,
+        le=_PINECONE_METADATA_MAX_BYTES,
+    )
+    timeout_seconds: float = Field(gt=0.0, le=120.0)
+    verification_max_polls: StrictInt = Field(default=5, ge=1, le=20)
+    max_retries: Literal[0] = 0
+
+    @field_validator("index_host", mode="before")
+    @classmethod
+    def _check_optional_host(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        return _validate_https_index_host(value)
+
+    @field_validator("namespace", mode="before")
+    @classmethod
+    def _check_namespace(cls, value: Any) -> str:
+        return _validate_ascii_identifier(
+            value, max_len=_NAMESPACE_MAX_LEN, field_name="namespace"
+        )
+
+    @field_validator("timeout_seconds", mode="before")
+    @classmethod
+    def _validate_finite_timeout(cls, value: Any) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("timeout_seconds must be a finite numeric value")
+        as_float = float(value)
+        if not math.isfinite(as_float) or as_float <= 0.0:
+            raise ValueError("timeout_seconds must be finite and > 0")
+        return as_float
+
+    @field_validator(
+        "dimension",
+        "batch_size",
+        "max_request_bytes",
+        "max_metadata_bytes",
+        "verification_max_polls",
+        "max_retries",
+        mode="before",
+    )
+    @classmethod
+    def _reject_bool_cfg_ints(cls, value: Any) -> Any:
+        return _reject_bool_int(value, field_name="VectorStoreConfigSnapshot integer")
+
+
+class VectorRecord(BaseModel):
+    """Deeply immutable, Pinecone-validated vector record with provenance metadata."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+        arbitrary_types_allowed=True,
+    )
+
+    vector_id: str
+    values: tuple[float, ...] = Field(min_length=384, max_length=384)
+    metadata: ImmutableMetadata
+
+    @field_validator("vector_id", mode="before")
+    @classmethod
+    def _validate_vector_id(cls, value: Any) -> str:
+        return _validate_ascii_identifier(
+            value, max_len=_VECTOR_ID_MAX_LEN, field_name="vector_id"
+        )
+
+    @field_validator("values", mode="before")
+    @classmethod
+    def _validate_strict_unit_values(cls, value: Any) -> tuple[float, ...]:
+        if isinstance(value, (str, bytes)) or not hasattr(value, "__iter__"):
+            raise ValueError("values must be an iterable of floats")
+        coords: list[float] = []
+        for item in value:
+            if isinstance(item, bool) or not isinstance(item, (int, float)):
+                raise ValueError("vector coordinates must be strict ints or floats")
+            as_float = float(item)
+            if not math.isfinite(as_float):
+                raise ValueError("vector coordinates must be finite")
+            coords.append(as_float)
+        if len(coords) != 384:
+            raise ValueError("vector values must have exact length 384")
+        norm = math.hypot(*coords)
+        if not math.isfinite(norm) or abs(norm - 1.0) > _VECTOR_NORM_TOLERANCE:
+            raise ValueError("vector values must be L2-normalized within tolerance")
+        return tuple(coords)
+
+    @field_validator("metadata", mode="before")
+    @classmethod
+    def _validate_and_freeze_metadata(cls, value: Any) -> MappingProxyType[str, Any]:
+        if not isinstance(value, Mapping):
+            raise ValueError("metadata must be a mapping")
+        cleaned: dict[str, Any] = {}
+        for raw_key, raw_val in value.items():
+            if (
+                not isinstance(raw_key, str)
+                or not raw_key
+                or raw_key != raw_key.strip()
+            ):
+                raise ValueError("metadata keys must be non-empty trimmed strings")
+            if len(raw_key.encode("utf-8")) > _PINECONE_METADATA_MAX_KEY_BYTES:
+                raise ValueError("metadata key exceeds 64 UTF-8 bytes")
+            if raw_val is None:
+                raise ValueError(
+                    "metadata values must not be None (omit optional keys)"
+                )
+            if isinstance(raw_val, Mapping):
+                raise ValueError("metadata must not contain nested mapping objects")
+            if isinstance(raw_val, bool):
+                cleaned[raw_key] = raw_val
+            elif isinstance(raw_val, int):
+                if not (_SAFE_JS_INT_MIN <= raw_val <= _SAFE_JS_INT_MAX):
+                    raise ValueError(
+                        "integer metadata value exceeds exact float64 representability"
+                    )
+                cleaned[raw_key] = raw_val
+            elif isinstance(raw_val, float):
+                if not math.isfinite(raw_val):
+                    raise ValueError("float metadata value must be finite")
+                cleaned[raw_key] = raw_val
+            elif isinstance(raw_val, str):
+                cleaned[raw_key] = raw_val
+            elif isinstance(raw_val, (list, tuple)):
+                str_items: list[str] = []
+                for elem in raw_val:
+                    if not isinstance(elem, str):
+                        raise ValueError(
+                            "sequence metadata values must contain only strings"
+                        )
+                    str_items.append(elem)
+                cleaned[raw_key] = tuple(str_items)
+            else:
+                raise ValueError("unsupported metadata value type for Pinecone")
+
+        missing = _REQUIRED_VECTOR_METADATA_KEYS - cleaned.keys()
+        if missing:
+            raise ValueError("metadata is missing required provenance/citation keys")
+
+        allowed = _REQUIRED_VECTOR_METADATA_KEYS | _OPTIONAL_VECTOR_METADATA_KEYS
+        unexpected = set(cleaned.keys()) - allowed
+        if unexpected:
+            raise ValueError("metadata contains unrecognized keys")
+
+        for int_key in _EXACT_INT_METADATA_KEYS:
+            if int_key in cleaned:
+                val = cleaned[int_key]
+                if isinstance(val, bool) or not isinstance(val, int):
+                    raise ValueError(f"metadata.{int_key} must be an integer")
+                if int_key == "page_number" and val < 1:
+                    raise ValueError("metadata.page_number must be >= 1")
+                if (
+                    int_key in ("chunk_index", "segment_index", "char_start")
+                    and val < 0
+                ):
+                    raise ValueError(f"metadata.{int_key} must be >= 0")
+                if int_key == "char_end" and val <= cleaned["char_start"]:
+                    raise ValueError("metadata.char_end must exceed char_start")
+
+        text_val = cleaned["text"]
+        if not isinstance(text_val, str) or not text_val or not text_val.strip():
+            raise ValueError("metadata.text must be a non-empty non-whitespace string")
+        if len(text_val) != (cleaned["char_end"] - cleaned["char_start"]):
+            raise ValueError("metadata.text length must equal (char_end - char_start)")
+
+        serialized = _serialize_immutable_metadata(MappingProxyType(cleaned))
+        encoded_len = len(
+            json.dumps(
+                serialized,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode("utf-8")
+        )
+        if encoded_len > _PINECONE_METADATA_MAX_BYTES:
+            raise ValueError("Serialized record metadata exceeds 40,960 byte limit")
+
+        return MappingProxyType(cleaned)
+
+    @model_validator(mode="after")
+    def _validate_id_matches_metadata(self) -> Self:
+        doc_id = self.metadata["document_id"]
+        fp = self.metadata["ingestion_fingerprint"]
+        c_idx = self.metadata["chunk_index"]
+        sha = self.metadata["content_hash_sha256"]
+        if not isinstance(doc_id, str) or not _DOCUMENT_ID_PATTERN.match(doc_id):
+            raise ValueError("metadata.document_id format is invalid")
+        if not isinstance(sha, str) or not _SHA256_HEX_PATTERN.fullmatch(sha):
+            raise ValueError("metadata.content_hash_sha256 must be 64-hex SHA-256")
+        if not isinstance(fp, str) or not _SHA256_HEX_PATTERN.fullmatch(fp):
+            raise ValueError("metadata.ingestion_fingerprint must be 64-hex SHA-256")
+        expected_id = f"{doc_id}__{fp}__{c_idx:05d}"
+        if self.vector_id != expected_id:
+            raise ValueError(
+                "vector_id must match {document_id}__{fingerprint}__{chunk_index:05d}"
+            )
+        return self
+
+    def to_sdk_payload(self) -> dict[str, Any]:
+        """Return a fresh mutable dictionary copy formatted for Pinecone upsert."""
+        return {
+            "id": self.vector_id,
+            "values": list(self.values),
+            "metadata": _serialize_immutable_metadata(self.metadata),
+        }
+
+
+class UpsertResult(BaseModel):
+    """Immutable audit record returned after deterministic Pinecone batch upserts."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
+
+    document_id: str
+    content_hash_sha256: str
+    ingestion_fingerprint: str
+    index_name: str = Field(min_length=1, max_length=45, pattern=r"^[a-z0-9-]+$")
+    index_host: str
+    namespace: str
+    attempted_count: StrictInt = Field(ge=1)
+    upserted_count: StrictInt = Field(ge=1)
+    batch_count: StrictInt = Field(ge=1)
+    vector_ids: tuple[str, ...] = Field(min_length=1)
+    lsn_committed: StrictInt | None = Field(default=None, ge=0)
+    duration_ms: float = Field(ge=0.0)
+    upserted_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @field_validator("document_id", mode="before")
+    @classmethod
+    def _validate_doc_id(cls, value: Any) -> str:
+        if not isinstance(value, str) or not _DOCUMENT_ID_PATTERN.match(value.strip()):
+            raise ValueError("document_id must match ^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$")
+        return value.strip()
+
+    @field_validator("content_hash_sha256", "ingestion_fingerprint", mode="before")
+    @classmethod
+    def _validate_hex64(cls, value: Any) -> str:
+        if not isinstance(value, str) or not _SHA256_HEX_PATTERN.fullmatch(value):
+            raise ValueError(
+                "digest field must be a 64-character lowercase hex SHA-256"
+            )
+        return value
+
+    @field_validator("index_host", mode="before")
+    @classmethod
+    def _check_host(cls, value: Any) -> str:
+        return _validate_https_index_host(value)
+
+    @field_validator("namespace", mode="before")
+    @classmethod
+    def _check_namespace(cls, value: Any) -> str:
+        return _validate_ascii_identifier(
+            value, max_len=_NAMESPACE_MAX_LEN, field_name="namespace"
+        )
+
+    @field_validator("vector_ids", mode="before")
+    @classmethod
+    def _check_vector_ids(cls, value: Any) -> tuple[str, ...]:
+        return _validate_unique_vector_id_tuple(value, field_name="vector_ids")
+
+    @field_validator("duration_ms", mode="before")
+    @classmethod
+    def _check_duration(cls, value: Any) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("duration_ms must be a finite number")
+        as_float = float(value)
+        if not math.isfinite(as_float) or as_float < 0.0:
+            raise ValueError("duration_ms must be finite and >= 0")
+        return as_float
+
+    @field_validator(
+        "attempted_count",
+        "upserted_count",
+        "batch_count",
+        "lsn_committed",
+        mode="before",
+    )
+    @classmethod
+    def _reject_bool_counts(cls, value: Any) -> Any:
+        return _reject_bool_int(value, field_name="UpsertResult integer")
+
+    @field_validator("upserted_at")
+    @classmethod
+    def _normalize_upserted_at(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("upserted_at must be timezone-aware")
+        return value.astimezone(UTC)
+
+    @model_validator(mode="after")
+    def _validate_upsert_counts(self) -> Self:
+        if (
+            self.attempted_count != len(self.vector_ids)
+            or self.upserted_count != self.attempted_count
+        ):
+            raise ValueError(
+                "attempted_count, upserted_count, and len(vector_ids) must match"
+            )
+        return self
+
+
+class VerificationResult(BaseModel):
+    """Immutable result of bounded fetch-by-ID verification against expected records."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
+
+    document_id: str | None = None
+    index_name: str = Field(min_length=1, max_length=45, pattern=r"^[a-z0-9-]+$")
+    index_host: str
+    namespace: str
+    expected_ids: tuple[str, ...] = Field(min_length=1)
+    verified_ids: tuple[str, ...] = ()
+    missing_ids: tuple[str, ...] = ()
+    mismatched_ids: tuple[str, ...] = ()
+    polls_used: StrictInt = Field(ge=1)
+    verified: StrictBool
+    duration_ms: float = Field(ge=0.0)
+    verified_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @field_validator("document_id", mode="before")
+    @classmethod
+    def _validate_optional_doc_id(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str) or not _DOCUMENT_ID_PATTERN.match(value.strip()):
+            raise ValueError("document_id must match ^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$")
+        return value.strip()
+
+    @field_validator("index_host", mode="before")
+    @classmethod
+    def _check_host(cls, value: Any) -> str:
+        return _validate_https_index_host(value)
+
+    @field_validator("namespace", mode="before")
+    @classmethod
+    def _check_namespace(cls, value: Any) -> str:
+        return _validate_ascii_identifier(
+            value, max_len=_NAMESPACE_MAX_LEN, field_name="namespace"
+        )
+
+    @field_validator(
+        "expected_ids",
+        "verified_ids",
+        "missing_ids",
+        "mismatched_ids",
+        mode="before",
+    )
+    @classmethod
+    def _check_id_groups(cls, value: Any) -> tuple[str, ...]:
+        return _validate_unique_vector_id_tuple(
+            value, field_name="verification vector IDs"
+        )
+
+    @field_validator("duration_ms", mode="before")
+    @classmethod
+    def _check_duration(cls, value: Any) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("duration_ms must be a finite number")
+        as_float = float(value)
+        if not math.isfinite(as_float) or as_float < 0.0:
+            raise ValueError("duration_ms must be finite and >= 0")
+        return as_float
+
+    @field_validator("polls_used", mode="before")
+    @classmethod
+    def _reject_bool_polls(cls, value: Any) -> Any:
+        return _reject_bool_int(value, field_name="polls_used")
+
+    @field_validator("verified_at")
+    @classmethod
+    def _normalize_verified_at(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("verified_at must be timezone-aware")
+        return value.astimezone(UTC)
+
+    @model_validator(mode="after")
+    def _validate_verification_consistency(self) -> Self:
+        expected_set = set(self.expected_ids)
+        verified_set = set(self.verified_ids)
+        missing_set = set(self.missing_ids)
+        mismatched_set = set(self.mismatched_ids)
+        if (verified_set | missing_set | mismatched_set) != expected_set:
+            raise ValueError(
+                "verified_ids, missing_ids, and mismatched_ids must partition "
+                "expected_ids"
+            )
+        if (
+            (verified_set & missing_set)
+            or (verified_set & mismatched_set)
+            or (missing_set & mismatched_set)
+        ):
+            raise ValueError(
+                "verified_ids, missing_ids, and mismatched_ids must be disjoint"
+            )
+        if self.verified != (
+            len(self.missing_ids) == 0 and len(self.mismatched_ids) == 0
+        ):
+            raise ValueError("verified flag disagreed with missing/mismatched IDs")
+        return self
+
+
+class DeleteResult(BaseModel):
+    """Immutable audit record returned after explicit by-ID Pinecone deletions."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
+
+    index_name: str = Field(min_length=1, max_length=45, pattern=r"^[a-z0-9-]+$")
+    index_host: str
+    namespace: str
+    deleted_ids: tuple[str, ...] = Field(min_length=1)
+    batch_count: StrictInt = Field(ge=1)
+    duration_ms: float = Field(ge=0.0)
+    deleted_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @field_validator("index_host", mode="before")
+    @classmethod
+    def _check_host(cls, value: Any) -> str:
+        return _validate_https_index_host(value)
+
+    @field_validator("namespace", mode="before")
+    @classmethod
+    def _check_namespace(cls, value: Any) -> str:
+        return _validate_ascii_identifier(
+            value, max_len=_NAMESPACE_MAX_LEN, field_name="namespace"
+        )
+
+    @field_validator("deleted_ids", mode="before")
+    @classmethod
+    def _check_deleted_ids(cls, value: Any) -> tuple[str, ...]:
+        return _validate_unique_vector_id_tuple(value, field_name="deleted_ids")
+
+    @field_validator("duration_ms", mode="before")
+    @classmethod
+    def _check_duration(cls, value: Any) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("duration_ms must be a finite number")
+        as_float = float(value)
+        if not math.isfinite(as_float) or as_float < 0.0:
+            raise ValueError("duration_ms must be finite and >= 0")
+        return as_float
+
+    @field_validator("batch_count", mode="before")
+    @classmethod
+    def _reject_bool_batch_count(cls, value: Any) -> Any:
+        return _reject_bool_int(value, field_name="batch_count")
+
+    @field_validator("deleted_at")
+    @classmethod
+    def _normalize_deleted_at(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("deleted_at must be timezone-aware")
+        return value.astimezone(UTC)
