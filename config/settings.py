@@ -8,6 +8,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 AppEnvironment = Literal["development", "staging", "production", "test"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+EmbeddingDevice = Literal["cpu"]
+PineconeMetric = Literal["cosine"]
+LlamaParseTier = Literal["fast", "cost_effective", "agentic", "agentic_plus"]
 
 
 class Settings(BaseSettings):
@@ -21,7 +24,9 @@ class Settings(BaseSettings):
         4. Field defaults defined on this class.
 
     Notes:
-        - All external service credentials remain optional during Phase 1.
+        - All external service credentials remain optional during Phases 1-2B.
+        - Constructing Settings never loads embedding weights or initializes
+          external service clients.
         - Numeric boundaries (timeout, LLM call budget, retrieval retries, and
           daily spend cap) validate configuration only; runtime enforcement will be
           implemented in later phases.
@@ -94,42 +99,144 @@ class Settings(BaseSettings):
         ),
     )
 
-    # Optional external service credentials (Phase 1 requires none)
+    # Phase 2 ingestion, chunking, embedding, and Pinecone configuration
+    embedding_model_name: str = Field(
+        default="sentence-transformers/all-MiniLM-L6-v2",
+        min_length=1,
+        max_length=200,
+        description="HuggingFace/SentenceTransformers embedding model identifier.",
+    )
+    embedding_device: EmbeddingDevice = Field(
+        default="cpu",
+        description="Execution device for local embeddings (CPU-only).",
+    )
+    embedding_batch_size: int = Field(
+        default=32,
+        ge=1,
+        le=256,
+        description="Batch size for local embedding inference.",
+    )
+    embedding_dimension: Literal[384] = Field(
+        default=384,
+        description="Dense vector dimension matching all-MiniLM-L6-v2 (384).",
+    )
+    chunk_size_tokens: int = Field(
+        default=220,
+        ge=16,
+        le=254,
+        description=(
+            "Target chunk payload size in tokens (must remain <= 254 to reserve "
+            "special tokens within the 256-token MiniLM context window)."
+        ),
+    )
+    chunk_overlap_tokens: int = Field(
+        default=30,
+        ge=0,
+        le=128,
+        description="Token overlap between consecutive chunks (must be < chunk size).",
+    )
+    pinecone_index_name: str = Field(
+        default="enterprise-agentic-rag",
+        min_length=1,
+        max_length=45,
+        pattern=r"^[a-z0-9-]+$",
+        description="Target Pinecone serverless index name (lowercase + hyphens).",
+    )
+    pinecone_metric: PineconeMetric = Field(
+        default="cosine",
+        description="Pinecone similarity metric (fixed to cosine).",
+    )
+    pinecone_namespace_kubernetes: str = Field(
+        default="ns-kubernetes",
+        min_length=1,
+        max_length=64,
+        description="Pinecone namespace for Kubernetes documentation.",
+    )
+    pinecone_namespace_intel: str = Field(
+        default="ns-intel",
+        min_length=1,
+        max_length=64,
+        description="Pinecone namespace for Intel architecture/networking docs.",
+    )
+    pinecone_namespace_networking: str = Field(
+        default="ns-networking",
+        min_length=1,
+        max_length=64,
+        description="Pinecone namespace for computer networking RFCs/specs.",
+    )
+    ingestion_parse_timeout_seconds: int = Field(
+        default=180,
+        ge=10,
+        le=600,
+        description="Timeout in seconds for external PDF parsing jobs.",
+    )
+    vector_store_timeout_seconds: int = Field(
+        default=30,
+        ge=1,
+        le=120,
+        description="Timeout in seconds for Pinecone vector store API calls.",
+    )
+    ingestion_verification_max_polls: int = Field(
+        default=5,
+        ge=1,
+        le=20,
+        description="Maximum bounded fetch polls when verifying upserted chunks.",
+    )
+    llamaparse_tier: LlamaParseTier = Field(
+        default="cost_effective",
+        description="LlamaParse v2 parsing tier (defaults to cost_effective).",
+    )
+
+    # Optional external service credentials (Phase 1-2B require none)
     openai_api_key: SecretStr | None = Field(
         default=None,
-        description="OpenAI API key (optional in Phase 1).",
+        description="OpenAI API key (optional).",
     )
     portkey_api_key: SecretStr | None = Field(
         default=None,
-        description="Portkey gateway API key (optional in Phase 1).",
+        description="Portkey gateway API key (optional).",
     )
     pinecone_api_key: SecretStr | None = Field(
         default=None,
-        description="Pinecone vector database API key (optional in Phase 1).",
+        description="Pinecone vector database API key (optional).",
     )
     llama_cloud_api_key: SecretStr | None = Field(
         default=None,
-        description="LlamaCloud / LlamaParse API key (optional in Phase 1).",
+        description="LlamaCloud / LlamaParse API key (optional).",
     )
     langchain_api_key: SecretStr | None = Field(
         default=None,
-        description="LangSmith tracing API key (optional in Phase 1).",
+        description="LangSmith tracing API key (optional).",
     )
     logfire_token: SecretStr | None = Field(
         default=None,
-        description="Pydantic Logfire telemetry token (optional in Phase 1).",
+        description="Pydantic Logfire telemetry token (optional).",
     )
 
-    @field_validator("app_name", mode="before")
+    @field_validator(
+        "app_name",
+        "embedding_model_name",
+        "pinecone_index_name",
+        "pinecone_namespace_kubernetes",
+        "pinecone_namespace_intel",
+        "pinecone_namespace_networking",
+        mode="before",
+    )
     @classmethod
-    def _strip_app_name(cls, value: Any) -> Any:
+    def _strip_strings(cls, value: Any) -> Any:
         if isinstance(value, str):
             return value.strip()
         return value
 
-    @field_validator("app_env", mode="before")
+    @field_validator(
+        "app_env",
+        "embedding_device",
+        "pinecone_metric",
+        "llamaparse_tier",
+        mode="before",
+    )
     @classmethod
-    def _normalize_app_env(cls, value: Any) -> Any:
+    def _normalize_lowercase_enums(cls, value: Any) -> Any:
         if isinstance(value, str):
             return value.strip().lower()
         return value
@@ -139,6 +246,18 @@ class Settings(BaseSettings):
     def _normalize_log_level(cls, value: Any) -> Any:
         if isinstance(value, str):
             return value.strip().upper()
+        return value
+
+    @field_validator("embedding_dimension", mode="before")
+    @classmethod
+    def _coerce_embedding_dimension(cls, value: Any) -> Any:
+        """Coerce integer strings from env/.env while preserving strict Literal[384]."""
+        if isinstance(value, str):
+            stripped = value.strip()
+            if stripped.isdigit() or (
+                stripped.startswith("-") and stripped[1:].isdigit()
+            ):
+                return int(stripped)
         return value
 
     @field_validator(
@@ -162,11 +281,25 @@ class Settings(BaseSettings):
         return value
 
     @model_validator(mode="after")
-    def _reject_production_debug(self) -> Self:
-        """Prevent verbose debug mode from being enabled in production."""
+    def _validate_cross_field_constraints(self) -> Self:
+        """Validate cross-field operational and architectural invariants."""
         if self.app_env == "production" and self.debug:
             raise ValueError(
                 "debug mode cannot be enabled when app_env is 'production'"
+            )
+        if self.chunk_overlap_tokens >= self.chunk_size_tokens:
+            raise ValueError(
+                "chunk_overlap_tokens must be strictly smaller than chunk_size_tokens"
+            )
+        namespaces = {
+            self.pinecone_namespace_kubernetes,
+            self.pinecone_namespace_intel,
+            self.pinecone_namespace_networking,
+        }
+        if len(namespaces) != 3:
+            raise ValueError(
+                "pinecone domain namespaces (kubernetes, intel, networking) "
+                "must be distinct"
             )
         return self
 

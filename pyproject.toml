@@ -5,15 +5,27 @@ description = "Production-style Enterprise Agentic RAG assistant over Kubernetes
 readme = "README.md"
 requires-python = ">=3.11,<3.12"
 dependencies = [
+    "pinecone>=10.3.0",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.3",
+    "sentence-transformers>=6.3.0",
     "structlog>=26.1.0",
+    "torch>=2.15.0",
+]
+
+[project.optional-dependencies]
+ingest = [
+    "llama-cloud>=2.20.0",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-addopts = "-ra"
+addopts = "-ra -m 'not local_model and not integration'"
+markers = [
+    "local_model: opt-in tests that load real local embedding model weights",
+    "integration: opt-in tests that call external cloud APIs (LlamaCloud, Pinecone)",
+]
 
 [tool.ruff]
 target-version = "py311"
@@ -21,6 +33,16 @@ line-length = 88
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "W", "UP", "B", "SIM"]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cpu", marker = "sys_platform == 'win32' or sys_platform == 'linux'" },
+]
 
 [dependency-groups]
 dev = [

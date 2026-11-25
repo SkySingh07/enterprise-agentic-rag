@@ -268,6 +268,12 @@ enterprise-agentic-rag/
   - `text`: Raw chunk payload
 - **Tokenizer Verification & Truncation Prevention:** Chunking defaults to `chunk_size=220` tokens and `overlap=30` tokens as configurable experimental settings. Prior to chunking, the `all-MiniLM-L6-v2` tokenizer is inspected programmatically to verify its `model_max_length` (typically 256 in SentenceTransformers or 512 in base BERT) and reserve slots for special tokens (`[CLS]`, `[SEP]`), ensuring zero silent truncation during embedding.
 - **Safe Idempotent Updates:** On document update, new replacement chunks are embedded, upserted, and verified in Pinecone **before** retiring and deleting obsolete chunks from the previous document hash.
+- **Phase 2C–2J Implementation Requirements (Recorded in Phase 2B):**
+  - Registry recovery must retain enough information (including `pending_chunk_ids`, stale IDs, and document fingerprints) to resume pending uploads safely across restarts.
+  - Registry scoping must identify the actual target Pinecone index, namespace, and embedding configuration.
+  - Single-writer ingestion locks must handle stale lock detection and safe recovery.
+  - Remote verification on unchanged-document ingestion should verify all expected chunk IDs via `fetch` by default for the initial small corpus rather than relying solely on local cache state.
+  - Parser versions must be pinned or recorded where supported (e.g., LlamaCloud dated parsing versions); `"latest"` alone is not a reproducible version identifier.
 
 ### 4.2 Pinecone Vector Store & Retrieval
 - **Index Configuration:** `384`-dimensional `cosine` metric Serverless index (e.g., AWS `us-east-1`, after verifying current region availability and pricing prior to provisioning).

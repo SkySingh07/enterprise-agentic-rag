@@ -4,15 +4,15 @@ A production-style technical documentation assistant designed to answer question
 
 ## Current Development Status
 
-**Active Stage:** Phase 1 - Environment Configuration & Dependency Verification
+**Active Stage:** Phase 2B - Dependency Verification and Environment Setup
 
-Implemented in Phase 1:
-- Reproducible Python 3.11.15 environment managed via `uv` (`pyproject.toml` and `uv.lock`).
-- Centralized, validated application configuration using Pydantic Settings (`config/settings.py`) with optional `SecretStr` credential handling.
+Implemented through Phase 2B:
+- Reproducible Python 3.11.15 environment managed via `uv` (`pyproject.toml` and `uv.lock`), including CPU-only PyTorch routing (`https://download.pytorch.org/whl/cpu`), `sentence-transformers`, `pinecone`, and optional `[ingest]` (`llama-cloud`).
+- Centralized, validated application configuration using Pydantic Settings (`config/settings.py`) covering Phase 1 core settings and Phase 2 ingestion/embedding/Pinecone defaults (`220` payload tokens, `30` overlap, `384` dims, `cosine`, `cost_effective` LlamaParse tier).
 - Structured UTC JSON logging (`src/logging.py`) integrating `structlog` and Python's standard `logging` with `request_id` context isolation and secret/privacy redaction.
-- Isolated unit test suite (`tests/unit/`) and Ruff linting/formatting checks.
+- Isolated offline unit test suite (`tests/unit/`) with Pytest markers (`local_model`, `integration`) excluded by default unless explicitly opted in.
 
-Future capabilities described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (document ingestion, Pinecone indexing, Baseline RAG, FlashRank reranking, LangGraph orchestration, NeMo Guardrails, Portkey gateway, RAGAS evaluation, FastAPI, and Streamlit) are planned for subsequent phases and are not yet implemented.
+Future capabilities described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (ingestion pipeline implementation, Pinecone indexing, Baseline RAG, FlashRank reranking, LangGraph orchestration, NeMo Guardrails, Portkey gateway, RAGAS evaluation, FastAPI, and Streamlit) are planned for subsequent phases and are not yet implemented.
 
 ## Prerequisites
 
@@ -22,13 +22,13 @@ Future capabilities described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (d
 
 ## Environment Setup
 
-1. Ensure the project dependencies are synchronized in the local virtual environment:
+1. Ensure the project dependencies (including the optional `ingest` extra) are synchronized in the local virtual environment:
    ```powershell
-   uv sync
+   uv sync --locked --extra ingest
    ```
 2. Verify the Python interpreter resolved by `uv`:
    ```powershell
-   uv run --locked python --version
+   uv run --locked --extra ingest python --version
    ```
 
 ## Configuration
@@ -46,15 +46,17 @@ Settings follow standard Pydantic precedence (highest to lowest):
 3. `.env` file values (relative paths such as `".env"` resolve against the current working directory).
 4. Field defaults defined in `config/settings.py`.
 
-All external service credentials are optional in Phase 1. Empty or whitespace-only credential strings in environment variables or `.env` files are normalized to `None`.
+All external service credentials remain optional during offline development and testing (Phases 1-2B). External credentials are stored using Pydantic `SecretStr` (with empty or whitespace-only strings normalized to `None`), preventing raw secret exposure in model representations or serialization.
 
 ### Architecture Configuration Limits & Restrictions
 - `request_timeout_seconds`: `1` to `30` (default `30`, enforcing the architecture's 30-second global request deadline ceiling).
 - `max_llm_calls_per_query`: `1` to `8` (default `8`).
 - `max_retrieval_retries`: `0` to `2` (default `2`).
 - `dev_max_daily_usd`: `0.0` to `100.0` (default `1.00`).
+- `embedding_dimension`: fixed at `384` (`all-MiniLM-L6-v2` Cosine index).
+- `chunk_size_tokens` / `chunk_overlap_tokens`: `220` / `30` defaults (`chunk_overlap_tokens < chunk_size_tokens`).
 - **Production Debug Restriction:** Setting `debug=true` when `app_env=production` is rejected at configuration validation time.
-- **Validation vs. Runtime Enforcement:** Phase 1 validates these bounds at configuration load time only. Runtime enforcement of deadlines, call budgets, retry loops, and spending tracking will be implemented in later phases. Application-side spending settings never guarantee provider-side billing limits.
+- **Validation vs. Runtime Enforcement:** Phases 1-2B validate these bounds at configuration load time only. Runtime enforcement of deadlines, call budgets, retry loops, and spending tracking will be implemented in later phases. Application-side spending settings never guarantee provider-side billing limits.
 
 ## Logging Privacy, Handler Ownership & Limitations
 
@@ -64,12 +66,12 @@ All external service credentials are optional in Phase 1. Empty or whitespace-on
 
 ## Running Tests & Quality Checks
 
-Run the locked unit test suite, linter, formatter check, and lockfile verification via `uv`:
+Default test execution excludes `local_model` (model weight downloads) and `integration` (cloud API calls) tests:
 
 ```powershell
-uv run --locked pytest -v
-uv run --locked ruff check .
-uv run --locked ruff format --check .
+uv run --locked --extra ingest pytest -v
+uv run --locked --extra ingest ruff check .
+uv run --locked --extra ingest ruff format --check .
 uv lock --check
 ```
 
@@ -83,7 +85,7 @@ enterprise-agentic-rag/
 ├── .python-version           # Pinned to 3.11
 ├── pyproject.toml            # Project metadata, dependencies, Ruff & Pytest config
 ├── uv.lock                   # Reproducible dependency lockfile
-├── README.md                 # Project overview and Phase 1 setup instructions
+├── README.md                 # Project overview and Phase 2B setup instructions
 ├── docs/
 │   └── ARCHITECTURE.md       # Approved system architecture and roadmap
 ├── config/
