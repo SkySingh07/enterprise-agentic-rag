@@ -1,0 +1,399 @@
+# Enterprise Agentic RAG — System Architecture & Implementation Plan
+
+**Project:** Enterprise Agentic RAG — Guardrails, LLM Gateway & Evals  
+**Target Domain:** Official Kubernetes, Intel Architecture, and Computer Networking Documentation  
+**Environment:** Windows (PowerShell) | Python 3.11.15 (`.venv`) | `uv` Package Manager  
+**Status:** Phase 0 Approved Architecture Specification
+
+---
+
+## 1. System Architecture
+
+The system follows a modular, layered architecture separating data ingestion, vector retrieval, cross-encoder reranking, agentic orchestration, LLM gateway routing, defensive guardrails, and observability.
+
+```mermaid
+flowchart TD
+    subgraph ClientBoundary ["Client Layer & API Boundary"]
+        ClientUI["Streamlit Frontend (:8501)"]
+        APIGateway["FastAPI Backend (:8000)\n(Rate Limiter, Payload Validator, Request ID)"]
+    end
+
+    subgraph SecurityPerimeter ["Security & Safety Boundary (NeMo Guardrails)"]
+        InputRail["1. Input Rail\n(Direct Injection, Jailbreak, Scope Check)"]
+        UntrustedDocRail["2. Retrieval Rail\n(Indirect Prompt Injection in Retrieved Chunks)"]
+        OutputRail["3. Output Rail\n(Fact Grounding, Safe Networking Whitelist)"]
+    end
+
+    subgraph Orchestrator ["Agent Orchestration Layer (LangGraph)"]
+        State["AgentState Container\n(Logical Budgets, Deadlines, Original Query)"]
+        RouterNode["Multi-Domain Router"]
+        RetrieverNode["Vector Retrieval Node"]
+        RerankerNode["FlashRank Reranker Node"]
+        RelevanceGrader["Document Relevance Grader"]
+        SufficiencyGrader["Context Sufficiency Grader\n(Evaluated vs Original Query)"]
+        QueryRewriter["Query Reformulation Node"]
+        GeneratorNode["Grounded Generator Node"]
+        GroundingValidator["Citation & Grounding Validator"]
+        SafeTerminator["Safe Termination Node"]
+    end
+
+    subgraph GatewayBoundary ["Resilience & Gateway Layer (Portkey)"]
+        GatewayClient["Centralized Gateway Client\n(SDK retries=0, 15s timeout)"]
+        ExactCache["Exact-Match Cache\n(Model + PromptVer + CorpusHash + Context)"]
+        Failover["Model & Provider Failover Engine\n(OpenAI Primary -> Model/Provider Fallbacks)"]
+    end
+
+    subgraph Storage ["Document Storage & Vector Indexing"]
+        DocIngest["Idempotent Ingestion & Hasher\n(SHA-256, Safe Chunk Replacement)"]
+        MiniLM["all-MiniLM-L6-v2 Embedder\n(Verified Tokenizer Limits, 384d)"]
+        PineconeStore[("Pinecone Serverless (384d Cosine)\nNamespaces: ns-k8s, ns-intel, ns-net")]
+    end
+
+    subgraph ObservabilityLayer ["Observability & Evaluation"]
+        StructuredLog["Local Structured Logger\n(JSON, Request ID, Redaction)"]
+        Logfire["Pydantic Logfire\n(Optional App Telemetry & OTel)"]
+        LangSmith["LangSmith Tracing\n(Optional LLM Graph Tracing)"]
+        EvalEngine["Ablation & Security Evaluators\n(Dev vs Held-Out Set, Cache Disabled)"]
+    end
+
+    %% Client and Ingress
+    ClientUI -->|HTTP / Buffered SSE| APIGateway
+    APIGateway --> StructuredLog
+    APIGateway --> InputRail
+    InputRail -->|Sanitized Request| State
+
+    %% Agent Core Flow
+    State --> RouterNode
+    RouterNode --> RetrieverNode
+    RetrieverNode -->|Configurable Top-K Query| PineconeStore
+    PineconeStore -->|Chunks + Query-Time Vector Scores| RerankerNode
+    RerankerNode -->|ranker.rerank + Rerank Scores| UntrustedDocRail
+    UntrustedDocRail -->|Clean Chunks| RelevanceGrader
+
+    RelevanceGrader --> SufficiencyGrader
+    SufficiencyGrader -->|Sufficient vs Original Query| GeneratorNode
+    SufficiencyGrader -->|Insufficient & Reserved Budget OK| QueryRewriter
+    SufficiencyGrader -->|Exhausted / Ambiguous / Off-Topic| SafeTerminator
+    QueryRewriter --> RetrieverNode
+
+    %% Generation and Outgress
+    GeneratorNode --> GatewayClient
+    GatewayClient --> ExactCache
+    ExactCache --> Failover
+    Failover --> GeneratorNode
+    GeneratorNode --> GroundingValidator
+    GroundingValidator --> OutputRail
+    OutputRail -->|Validated Output Only| APIGateway
+    SafeTerminator --> APIGateway
+
+    %% Ingestion Pipeline
+    DocIngest --> MiniLM --> PineconeStore
+
+    %% Telemetry hooks
+    APIGateway -.-> Logfire
+    State -.-> LangSmith
+    GeneratorNode -.-> EvalEngine
+```
+
+---
+
+## 2. LangGraph Agentic Workflow
+
+The LangGraph state machine separates individual chunk relevance from overall context sufficiency evaluated against the **original user question**. It enforces an immutable retry cap (at most 2 additional retrieval attempts), a configurable wall-clock deadline, and a logical LLM-call/token budget that reserves capacity for final answer generation and output validation.
+
+```mermaid
+flowchart TD
+    START([User Query Received]) --> InitState["Initialize AgentState\n(original_query, deadline, logical_budget, reserved_calls=2)"]
+
+    InitState --> CheckInputGuard{"NeMo Input Rail\nCheck"}
+    CheckInputGuard -- Adversarial / Off-Topic --> TermOffTopic["Terminate: Off-Topic / Policy Refusal\n(Safe static response)"]
+    CheckInputGuard -- Valid Query --> RouteDomain["Node: Multi-Domain Router\n(Assign namespaces: k8s, intel, net, multi)"]
+
+    RouteDomain --> CheckAmbiguity{"Is Query\nAmbiguous?"}
+    CheckAmbiguity -- Yes --> TermAmbiguous["Terminate: Ambiguous Query\n(Request targeted clarification)"]
+    CheckAmbiguity -- No --> RetrieveDocs["Node: Retrieve Chunks\n(Single or cross-domain namespace query)"]
+
+    RetrieveDocs --> RerankDocs["Node: FlashRank Rerank\n(ranker.rerank, preserve vector + rerank scores)"]
+    RerankDocs --> DocGuard{"Retrieval Rail\nUntrusted Data Check"}
+    DocGuard -- Injection Detected --> Quarantine["Drop Quarantined Chunks"] --> GradeRelevance
+    DocGuard -- Clean --> GradeRelevance["Node: Grade Document Relevance\n(Filter irrelevant noise chunks)"]
+
+    GradeRelevance --> EvaluateSufficiency{"Node: Evaluate Context Sufficiency\n(Do relevant chunks sufficiently answer original_query?)"}
+
+    EvaluateSufficiency -- Sufficient --> GenerateAnswer["Node: Generate Grounded Answer\n(Inline citations [chunk_id])"]
+
+    EvaluateSufficiency -- Insufficient --> CheckBudget{"Check Budgets & Bounds:\nretries < 2 AND\n(logical_budget - reserved_calls) >= 2 AND\nnow < deadline"}
+
+    CheckBudget -- Permitted --> RewriteQuery["Node: Reformulate Query\n(Preserve original_query; refine current_query)"]
+    RewriteQuery -->|retries += 1| RetrieveDocs
+
+    CheckBudget -- Exhausted / Deadline --> TermInsufficient["Terminate: Insufficient Context\n(Report known context gaps safely)"]
+
+    GenerateAnswer --> ValidateGrounding["Node: Validate Citations & Grounding\n(Verify cited IDs exist & support claims)"]
+    ValidateGrounding --> GroundingCheck{"Grounded &\nCitations Valid?"}
+
+    GroundingCheck -- Failed Validation --> RegenCheck{"Budget allows\n1 Regeneration?"}
+    RegenCheck -- Yes --> GenerateAnswer
+    RegenCheck -- No --> TermInsufficient
+
+    GroundingCheck -- Validated --> OutputGuard{"NeMo Output Rail\n(Safety Check + IP/Networking Whitelist)"}
+    OutputGuard -- Safe --> DeliverResponse([Deliver Validated Answer & Citations])
+    OutputGuard -- Unsafe --> TermInsufficient
+
+    TermOffTopic --> DeliverResponse
+    TermAmbiguous --> DeliverResponse
+    TermInsufficient --> DeliverResponse
+```
+
+### Key State Machine Guarantees
+- **Original Query Preservation:** `original_query` is immutable once initialized. Rewritten search queries populate `current_query` and `query_history` so context sufficiency and grounding checks always judge against the user's true intent.
+- **Reserved Budget Enforcement:** Before triggering a query rewrite and another retrieval pass, the router confirms that after deducting costs for the rewrite and grading, at least 2 logical LLM calls (and sufficient token allowance) remain reserved for final generation and grounding validation.
+- **Separate Transport Accounting:** Logical LLM-call and token budgets count logical agent invocations (`route`, `grade`, `rewrite`, `generate`, `validate`). Gateway-level HTTP retries and fallback attempts are accounted for separately in gateway telemetry.
+- **Deterministic Safe Termination:** Every state branch (`ambiguous`, `off_topic`, `insufficient_context`, `failed`, `success`) terminates explicitly at `END` with a structured user response.
+
+---
+
+## 3. Project Directory Structure
+
+```text
+enterprise-agentic-rag/
+├── AGENTS.md                     # Engineering, workflow, and safety rules
+├── .env.example                  # Template with empty credential placeholders
+├── .gitignore
+├── .python-version               # Pinned to 3.11.15
+├── pyproject.toml                # uv dependency groups & optional runtime features
+├── uv.lock                       # Deterministic lockfile
+├── README.md
+├── docs/
+│   └── ARCHITECTURE.md           # Authoritative architecture specification
+├── docker/
+│   ├── Dockerfile.backend
+│   ├── Dockerfile.frontend
+│   ├── Dockerfile.nemo           # Isolated sidecar fallback for NeMo Guardrails
+│   └── docker-compose.yml
+├── data/
+│   ├── registry.json             # Document provenance, hashes, chunking config, chunk IDs
+│   ├── raw/                      # 10-20 authoritative source documents
+│   │   ├── kubernetes/           # Official Kubernetes Markdown docs
+│   │   ├── intel/                # Intel Ethernet 800 / DPDK / QAT docs
+│   │   └── networking/           # RFC 9293 (TCP), RFC 791, RFC 7348, RFC 4271
+│   ├── processed/                # Normalized Markdown & extraction artifacts
+│   └── evaluation/
+│       ├── dev_questions.json    # Development tuning split
+│       └── test_questions.json   # Held-out evaluation split
+├── config/
+│   ├── __init__.py
+│   ├── settings.py               # Pydantic BaseSettings & budget configs
+│   ├── portkey_config.json       # Gateway retry, fallback, and cache schemas
+│   └── guardrails/               # NeMo Guardrails configurations
+│       ├── config.yml
+│       ├── actions.py            # Custom actions & networking entity whitelist
+│       └── rails/
+│           ├── input.co          # Direct injection & scope rails
+│           ├── retrieval.co      # Indirect injection inspection for chunks
+│           └── output.co         # Grounding & credential safety checks
+├── src/
+│   ├── __init__.py
+│   ├── logging.py                # Structured JSON logger with secret redaction
+│   ├── gateway/                  # Centralized LLM Gateway
+│   │   ├── __init__.py
+│   │   ├── client.py             # Portkey wrapper (sdk max_retries=0, 15s timeout)
+│   │   └── schemas.py            # Cache isolation keys & budget counters
+│   ├── ingestion/                # Document Ingestion Subsystem
+│   │   ├── __init__.py
+│   │   ├── manifest.py           # SHA-256 content tracking & safe chunk retirement
+│   │   ├── parser.py             # Native MD/HTML parser + LlamaParse for complex PDFs
+│   │   ├── chunker.py            # Tokenizer-aware chunker (verified limits + special tokens)
+│   │   ├── embedder.py           # all-MiniLM-L6-v2 embedder (384d)
+│   │   └── indexer.py            # Idempotent upsert & replacement verification
+│   ├── baseline/                 # Baseline Vector-Search RAG (Condition A)
+│   │   ├── __init__.py
+│   │   └── naive_rag.py
+│   ├── retrieval/                # Search & Reranking Subsystem (Condition B)
+│   │   ├── __init__.py
+│   │   ├── vector_store.py       # Pinecone client (single & cross-domain retrieval)
+│   │   └── reranker.py           # FlashRank ranker.rerank() & score preservation
+│   ├── agent/                    # LangGraph Orchestration (Condition C)
+│   │   ├── __init__.py
+│   │   ├── state.py              # TypedDict AgentState schema
+│   │   ├── nodes.py              # Grader, sufficiency, rewriter, generator, validator
+│   │   ├── edges.py              # Conditional edges & budget/deadline checks
+│   │   └── graph.py              # StateGraph compilation
+│   ├── guardrails/               # Security Runtime
+│   │   ├── __init__.py
+│   │   └── service.py            # NeMo engine or isolated container client
+│   ├── observability/            # Optional External Telemetry
+│   │   ├── __init__.py
+│   │   └── telemetry.py          # Logfire & LangSmith integration (redacted, optional)
+│   └── evaluation/               # Evaluation & Ablation Framework
+│       ├── __init__.py
+│       ├── metrics.py            # RAGAS, citation accuracy, refusal accuracy, latency, cost
+│       ├── ablation_runner.py    # Controlled A/B/C evaluator (caching disabled)
+│       ├── llm_judge.py          # Domain-specific judge rubric
+│       └── security_eval.py      # Separate FPR/FNR security evaluation suite
+├── api/                          # FastAPI Application
+│   ├── __init__.py
+│   ├── main.py
+│   ├── dependencies.py
+│   ├── routes/
+│   │   ├── __init__.py
+│   │   ├── chat.py               # Buffered validation before response release
+│   │   ├── ingest.py             # Protected localhost/auth-gated admin endpoint
+│   │   └── eval.py               # Protected localhost/auth-gated eval endpoint
+│   └── schemas.py
+├── frontend/
+│   ├── __init__.py
+│   └── app.py                    # Streamlit UI (Chat, Citations, Ablation Dashboard)
+└── tests/
+    ├── conftest.py               # Mocked external dependencies & fixtures
+    ├── unit/
+    ├── integration/              # Opt-in paid service integration tests
+    └── security/                 # Direct/indirect injection & benign technical tests
+```
+
+---
+
+## 4. Core Component Specifications
+
+### 4.1 Document Ingestion & Provenance
+- **Initial Corpus Scope:** Start with 10–20 representative official documents:
+  - **Kubernetes:** Pod networking, Services, Ingress, NetworkPolicies, and `kube-proxy` modes (native Markdown extracted directly from `kubernetes/website`, licensed under CC-BY-4.0 / Apache 2.0).
+  - **Intel:** Intel Ethernet 800 Series specs, DPDK Programmer's Guide (PMD, Mempool), and Intel QAT documentation (native Markdown or complex PDFs parsed via **LlamaParse**).
+  - **Networking:** Authoritative IETF RFCs in plain text/HTML, explicitly tracking superseded standards—for example, indexing **RFC 9293** (Transmission Control Protocol, August 2022) as the current standard obsoleting **RFC 793**, alongside **RFC 791** (IPv4), **RFC 7348** (VXLAN), and **RFC 4271** (BGP-4).
+- **Ingestion Metadata Schema:** Every indexed vector stores provenance and ingestion-time attributes (query-time scores are **never** stored at ingestion):
+  - `chunk_id`: Deterministic identifier `{document_id}_{content_hash[:10]}_{chunk_cfg_hash[:6]}_{chunk_index:04d}`
+  - `document_id`, `source_url`, `document_title`, `document_version`, `license`
+  - `domain` (`kubernetes` | `intel` | `networking`)
+  - `section_path`, `page_number` (where applicable), `content_hash` (SHA-256), `chunking_config`
+  - `text`: Raw chunk payload
+- **Tokenizer Verification & Truncation Prevention:** Chunking defaults to `chunk_size=220` tokens and `overlap=30` tokens as configurable experimental settings. Prior to chunking, the `all-MiniLM-L6-v2` tokenizer is inspected programmatically to verify its `model_max_length` (typically 256 in SentenceTransformers or 512 in base BERT) and reserve slots for special tokens (`[CLS]`, `[SEP]`), ensuring zero silent truncation during embedding.
+- **Safe Idempotent Updates:** On document update, new replacement chunks are embedded, upserted, and verified in Pinecone **before** retiring and deleting obsolete chunks from the previous document hash.
+
+### 4.2 Pinecone Vector Store & Retrieval
+- **Index Configuration:** `384`-dimensional `cosine` metric Serverless index (e.g., AWS `us-east-1`, after verifying current region availability and pricing prior to provisioning).
+- **Namespace Partitioning:** Partitioned into `ns-kubernetes`, `ns-intel`, and `ns-networking`.
+- **Single & Cross-Domain Search:** Supports single-namespace filtering as well as concurrent asynchronous multi-namespace queries (`asyncio.gather`) for cross-domain questions.
+- **Query-Time Scoring & Configurability:** Both `retrieval_top_k` (default experimental setting: `15`) and `rerank_top_k` (default: `4`) are configurable. Vector similarity scores are computed and attached at query time.
+
+### 4.3 FlashRank Reranking
+- **Verified API:** Uses `from flashrank import Ranker, RerankRequest` and executes `ranker.rerank(RerankRequest(query=query, passages=passages))`.
+- **Dual Score Preservation:** Preserves both the original `vector_similarity_score` (from Pinecone) and the cross-encoder `rerank_score` (from FlashRank) in chunk metadata.
+- **Experimental Thresholds & Benchmarking:** The initial relevance threshold (`0.25`) is treated strictly as a configurable experimental parameter. Latency and memory consumption will be benchmarked directly on the target Windows CPU during Phase 5 rather than relying on assumed estimates.
+
+### 4.4 NVIDIA NeMo Guardrails & Security Perimeter
+- **Three-Tier Inspection:**
+  1. **Input Rail:** Screens incoming user queries for direct prompt injection, jailbreak patterns, and off-topic scope violations.
+  2. **Retrieval Rail (Untrusted Data):** Treats all retrieved chunks as untrusted data, scanning for indirect prompt injection instructions embedded inside documentation or examples prior to LLM context assembly.
+  3. **Output Rail:** Validates factual grounding and checks for credential/secret leakage before releasing generated responses.
+- **Networking Entity Preservation:** Custom whitelist actions preserve valid technical entities—IPv4/IPv6 addresses, CIDR notations (`10.0.0.0/8`), DNS examples (`8.8.8.8`), MAC addresses, ASNs, and kernel `sysctl` paths—preventing false-positive PII masking.
+- **Honest Security Posture & Evaluation:** Guardrails act as defense-in-depth and do **not** guarantee immunity against novel jailbreaks. Guardrail efficacy is tested separately using dedicated adversarial (direct + indirect injection) and benign technical test sets to measure False Positive Rate (FPR) and False Negative Rate (FNR).
+- **Windows Fallback Strategy:** If native Windows installation encounters C++ build bottlenecks (e.g., `annoy`), NeMo Guardrails will be isolated into a dedicated Python environment or containerized HTTP sidecar (`docker/Dockerfile.nemo`).
+
+### 4.5 Portkey LLM Gateway
+- **Centralized Entrypoint:** All application LLM calls (baseline, grading, rewriting, generation) route through `src/gateway/client.py`.
+- **Retry & Timeout Separation:** Client SDK retries are disabled (`max_retries=0`) to avoid duplicate retry multiplication. Retries (bounded attempts with backoff) and client timeouts (`15s` default) are managed deterministically at the gateway/transport boundary.
+- **Fallback Distinction:** Separates **model-level fallback** (e.g., `gpt-4o` -> `gpt-4o-mini` within OpenAI) from **provider-level fallback** (e.g., OpenAI -> secondary provider if configured).
+- **Cache Strategy & Isolation:**
+  - Begins strictly with **exact-match caching** (`mode: "simple"`).
+  - **Semantic caching** remains disabled until exact-match correctness is validated and remains optional thereafter.
+  - Cache isolation keys incorporate `model`, `prompt_version`, `corpus_version`, and relevant `context` hashes to prevent cross-version leakage.
+  - Caching is **disabled by default** for guardrail decisions and controlled evaluation runs.
+
+### 4.6 Observability & API Security
+- **Observability:** Basic structured JSON logging (`src/logging.py`) is active from Phase 1. External telemetry via **Pydantic Logfire** (application/FastAPI telemetry) and **LangSmith** (LangGraph chain traces) is optional, correlated by a unique `request_id` (UUIDv4), redacts secrets/credentials prior to egress, and disables raw prompt/completion logging by default (`LOG_RAW_PROMPTS=false`).
+- **API Security (FastAPI):**
+  - `POST /api/v1/ingest` and `POST /api/v1/eval` are restricted to localhost or guarded by authentication tokens.
+  - Enforces payload size bounds, IP-based rate limiting, request timeouts, and generic client error responses (suppressing internal stack traces).
+  - Output buffering ensures unvalidated LLM tokens are never streamed directly to the client before output guardrails approve the payload.
+
+---
+
+## 5. Updated Implementation Roadmap
+
+The roadmap strictly enforces sequential validation, baseline measurement before optimization, and isolated testing per phase.
+
+```mermaid
+flowchart TD
+    P1["Phase 1: Environment & Dependency Verification\n(uv lock, settings validation, structured logger, Pytest)"]
+    P2["Phase 2: Document Ingestion & Pinecone Indexing\n(10-20 docs, tokenizer verify, safe chunk replacement)"]
+    P3["Phase 3: Baseline RAG & Minimal Portkey Gateway\n(Centralized client, exact-match cache, Condition A)"]
+    P4["Phase 4: Golden Dataset & Baseline Measurements\n(Dev/Test splits, benchmark Condition A)"]
+    P5["Phase 5: FlashRank Reranking\n(ranker.rerank, CPU benchmark, Condition B)"]
+    P6["Phase 6: LangGraph Agentic Orchestration\n(Sufficiency vs Relevance, budgets, Condition C)"]
+    P7["Phase 7: NeMo Guardrails & Gateway Hardening\n(Untrusted doc rail, FPR/FNR tests, fallback verification)"]
+    P8["Phase 8: Observability & Comparative Evaluation\n(Logfire/LangSmith correlation, 3-way ablation report)"]
+    P9["Phase 9: FastAPI Backend & Streamlit Frontend\n(Rate limits, buffered validation, citation UI)"]
+    P10["Phase 10: Docker Packaging & Production Audit\n(Containers, security scan, final verification)"]
+
+    P1 --> P2 --> P3 --> P4 --> P5 --> P6 --> P7 --> P8 --> P9 --> P10
+```
+
+---
+
+## 6. Dependency Verification Strategy
+
+Dependencies are managed strictly through `uv` inside the project-local Python 3.11.15 `.venv`.
+
+- **Tooling & Groups:**
+  - `[dependency-groups]`: Holds development, linting, formatting, and test tooling (`pytest`, `pytest-asyncio`, `pytest-mock`, `ruff`, `mypy`).
+  - `[project.optional-dependencies]`: Isolates heavy or environment-sensitive runtime subsystems (`ingest`, `guardrails`, `observability`, `eval`, `api`, `frontend`).
+- **Incremental Resolution:** Packages are added strictly when required by the active phase via `uv add`, locking versions deterministically in `uv.lock` and running via `uv run`.
+- **Pre-Install Verification:** Official documentation and package metadata are checked prior to installation to verify Python 3.11 Windows wheel availability and API signatures.
+- **No Global or System Side-Effects:** Packages are never installed globally, system MSYS Python is never used, and Windows registry/system configurations are never altered.
+
+---
+
+## 7. Phase-Specific Acceptance Criteria
+
+| Phase | Milestone | Verifiable Acceptance Criteria |
+| :--- | :--- | :--- |
+| **Phase 1** | Environment & Core Harness | `uv run pytest` passes baseline unit tests; Pydantic `BaseSettings` validates config; `src/logging.py` outputs JSON logs with `request_id` and masks simulated credentials. |
+| **Phase 2** | Ingestion & Indexing | Tokenizer `model_max_length` verified programmatically; 10–20 docs ingested with zero silent truncation; deterministic IDs generated; re-ingesting an updated doc verifies new chunks in Pinecone before deleting old chunks; zero duplicates on idempotent re-run. |
+| **Phase 3** | Gateway & Baseline RAG | All LLM calls route via Portkey client with `max_retries=0` on SDK; exact-match cache triggers on identical isolated requests; Condition A (Baseline RAG) executes end-to-end returning query-time vector scores. |
+| **Phase 4** | Dataset & Baseline Eval | `dev_questions.json` and `test_questions.json` created (answerable, unanswerable, ambiguous, cross-domain, adversarial); Condition A metrics recorded with caching disabled. |
+| **Phase 5** | FlashRank Reranking | `ranker.rerank()` integrates cleanly preserving both vector similarity and rerank scores; actual CPU latency and RAM footprint benchmarked; Condition B metrics recorded on frozen test set. |
+| **Phase 6** | LangGraph Orchestration | Relevance and sufficiency graded separately against `original_query`; retries capped at 2; deadlines and reserved budgets tested via failure/exhaustion mocks; citations verified against retrieved IDs; Condition C metrics recorded. |
+| **Phase 7** | Guardrails & Hardening | Input, Retrieval (untrusted chunk), and Output rails operational (native or container fallback); direct & indirect injection test suites plus benign networking IP tests pass with measured FPR/FNR; gateway model/provider fallbacks verified. |
+| **Phase 8** | Telemetry & Ablation | `request_id` correlates local logs, Logfire, and LangSmith (with raw prompts disabled by default and external telemetry optional); complete 3-way ablation report published reporting all metrics honestly, including any negative results. |
+| **Phase 9** | API & Frontend | FastAPI enforces payload bounds, rate limits, protected admin routes, and output validation prior to release; Streamlit renders answers with verifiable citation inspection and ablation charts. |
+| **Phase 10** | Docker & Final Audit | `docker compose up --build` starts cleanly; zero secrets in repo; entire unit, integration (mocked/opt-in), and security test suite passes. |
+
+---
+
+## 8. Evaluation & Ablation Methodology
+
+### 8.1 Controlled Ablation Study
+All three system configurations are evaluated under frozen conditions (identical document corpus, identical generator model, consistent top-k/context budgets, and response caching **disabled**):
+- **Condition A:** Baseline vector-search RAG.
+- **Condition B:** Baseline RAG + FlashRank reranking.
+- **Condition C:** FlashRank + LangGraph agentic retrieval.
+
+### 8.2 Metric Suite & Dataset Hygiene
+- **Split Isolation:** The `dev_questions.json` split is used exclusively for prompt and threshold tuning; configurations are frozen prior to executing `test_questions.json`.
+- **Recorded Metrics:** Faithfulness, Answer Relevancy, Context Precision, Context Recall, Citation Accuracy, Refusal Accuracy, Latency (P50/P95), and Cost per query.
+- **Reporting Integrity:** No performance targets are presented as measured outcomes. Any regressions (e.g., higher latency/cost in Condition C or failure modes on specific question types) are reported transparently.
+- **Separate Security Benchmark:** Security resilience is evaluated separately from RAG quality using dedicated adversarial injection payloads and benign networking technical queries to quantify FPR and FNR.
+
+---
+
+## 9. Cost Management Policy
+
+- **Official Pricing Verification:** Prior to large-scale ingestion or evaluation runs, verify current official pricing and free-tier quotas for OpenAI, Portkey, Pinecone Serverless, and LlamaParse.
+- **Call Multiplier Accounting:** Cost estimations explicitly account for multi-step agentic LLM invocations (classification, relevance grading, sufficiency evaluation, query rewriting, generation, grounding validation, and output rails) separately from single-turn baseline queries.
+- **No Unverified Cache Assumptions:** Worst-case budget projections assume 0% cache hits during evaluation runs.
+- **Soft vs. Hard Caps:** Application-level spending and token-budget settings (`DEV_MAX_DAILY_USD`, `MAX_LLM_CALLS_PER_QUERY`) serve as operational guardrails only and **do not guarantee** provider-side billing limits; hard billing caps must be configured directly in vendor billing dashboards.
+
+---
+
+## 10. Technical Risks & Mitigation Strategies
+
+| Risk | Impact | Mitigation Strategy |
+| :--- | :--- | :--- |
+| **NeMo Guardrails Windows Dependency Conflicts** | High | Isolate into `[project.optional-dependencies]` (`guardrails`) or deploy via isolated Docker sidecar (`Dockerfile.nemo`); never alter Windows registry or global Python environments. |
+| **Indirect Prompt Injection via Documentation** | Critical | Treat all retrieved vector chunks as untrusted data; enforce Retrieval Rail inspection and never execute instructions found within retrieved texts. |
+| **Premature Termination vs. Hallucination** | High | Decouple relevance from sufficiency evaluated against `original_query`; validate citations against retrieved source IDs; return explicit `insufficient_context` responses rather than guessing. |
+| **Budget Starvation Before Generation** | Medium | Reserve logical LLM calls and token budget explicitly for generation and grounding validation before allowing iterative query rewrites. |
+| **Duplicate SDK & Gateway Retries** | Medium | Set client SDK `max_retries=0` and manage retries/timeouts centrally in Portkey, tracking transport retries separately from logical call budgets. |
+| **Over-Aggressive PII Redaction on Network Docs** | Medium | Maintain explicit technical allowlists in guardrails for RFC 1918 subnets, public DNS IPs, MAC addresses, and kernel parameters. |
+| **Orphaned Vectors on Document Updates** | Medium | Upsert and verify replacement chunks in Pinecone prior to deleting obsolete chunk IDs tracked in `data/registry.json`. |
+| **Uncontrolled Evaluation & API Spend** | Medium | Require opt-in flags for paid integration tests, disable caching only during formal evaluation batches, enforce configurable budget guards, and set vendor-side hard caps. |
