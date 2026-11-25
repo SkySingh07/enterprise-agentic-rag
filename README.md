@@ -4,15 +4,16 @@ A production-style technical documentation assistant designed to answer question
 
 ## Current Development Status
 
-**Active Stage:** Phase 2B - Dependency Verification and Environment Setup
+**Active Stage:** Phase 2C - Document Models, Discovery, and Provenance
 
-Implemented through Phase 2B:
+Implemented through Phase 2C:
 - Reproducible Python 3.11.15 environment managed via `uv` (`pyproject.toml` and `uv.lock`), including CPU-only PyTorch routing (`https://download.pytorch.org/whl/cpu`), `sentence-transformers`, `pinecone`, and optional `[ingest]` (`llama-cloud`).
 - Centralized, validated application configuration using Pydantic Settings (`config/settings.py`) covering Phase 1 core settings and Phase 2 ingestion/embedding/Pinecone defaults (`220` payload tokens, `30` overlap, `384` dims, `cosine`, `cost_effective` LlamaParse tier).
 - Structured UTC JSON logging (`src/logging.py`) integrating `structlog` and Python's standard `logging` with `request_id` context isolation and secret/privacy redaction.
+- Manifest-driven local corpus discovery and provenance validation (`src/ingestion/models.py`, `src/ingestion/discovery.py`) featuring strict path/symlink/junction containment checks, hard-link alias rejection, streaming `SHA-256` hashing with file-descriptor consistency verification, and typed ingestion exceptions.
 - Isolated offline unit test suite (`tests/unit/`) with Pytest markers (`local_model`, `integration`) excluded by default unless explicitly opted in.
 
-Future capabilities described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (ingestion pipeline implementation, Pinecone indexing, Baseline RAG, FlashRank reranking, LangGraph orchestration, NeMo Guardrails, Portkey gateway, RAGAS evaluation, FastAPI, and Streamlit) are planned for subsequent phases and are not yet implemented.
+Future capabilities described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (document parsing, tokenizer-aware chunking, embedding generation, Pinecone indexing, ingestion registry, Baseline RAG, FlashRank reranking, LangGraph orchestration, NeMo Guardrails, Portkey gateway, RAGAS evaluation, FastAPI, and Streamlit) are planned for subsequent phases and are not yet implemented.
 
 ## Prerequisites
 
@@ -93,12 +94,18 @@ enterprise-agentic-rag/
 │   └── settings.py           # Pydantic BaseSettings configuration
 ├── src/
 │   ├── __init__.py
-│   └── logging.py            # Structured JSON logging & secret redaction
+│   ├── logging.py            # Structured JSON logging & secret redaction
+│   └── ingestion/
+│       ├── __init__.py
+│       ├── models.py         # Manifest, provenance, and discovery Pydantic models
+│       └── discovery.py      # Path-safe local discovery & streaming SHA-256 hashing
 └── tests/
     ├── __init__.py
     ├── conftest.py           # Isolated environment and logging fixtures
     └── unit/
         ├── __init__.py
-        ├── test_settings.py  # Configuration validation & SecretStr tests
-        └── test_logging.py   # JSON formatting, correlation & redaction tests
+        ├── test_settings.py           # Configuration validation & SecretStr tests
+        ├── test_logging.py            # JSON formatting, correlation & redaction tests
+        ├── test_ingestion_models.py   # Manifest, URL, path, and provenance tests
+        └── test_document_discovery.py # Discovery security, hashing & consistency tests
 ```

@@ -274,6 +274,9 @@ enterprise-agentic-rag/
   - Single-writer ingestion locks must handle stale lock detection and safe recovery.
   - Remote verification on unchanged-document ingestion should verify all expected chunk IDs via `fetch` by default for the initial small corpus rather than relying solely on local cache state.
   - Parser versions must be pinned or recorded where supported (e.g., LlamaCloud dated parsing versions); `"latest"` alone is not a reproducible version identifier.
+  - The future ingestion fingerprint must include relevant provenance metadata changes in addition to raw content and processing configuration.
+  - Discovery timestamps (`discovered_at`) must not affect deterministic fingerprints.
+  - Discovery-to-parsing file consistency must be addressed in subsequent phases so files cannot silently drift between discovery and parsing.
 
 ### 4.2 Pinecone Vector Store & Retrieval
 - **Index Configuration:** `384`-dimensional `cosine` metric Serverless index (e.g., AWS `us-east-1`, after verifying current region availability and pricing prior to provisioning).
