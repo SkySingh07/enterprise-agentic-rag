@@ -1,5 +1,29 @@
 [project]
 name = "enterprise-agentic-rag"
 version = "0.1.0"
-requires-python = ">=3.11"
-dependencies = []
+description = "Production-style Enterprise Agentic RAG assistant over Kubernetes, Intel, and networking documentation."
+readme = "README.md"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.3",
+    "structlog>=26.1.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "W", "UP", "B", "SIM"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]

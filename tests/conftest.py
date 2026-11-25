@@ -1,0 +1,65 @@
+"""Shared Pytest fixtures for isolated unit tests."""
+
+import logging
+import os
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+import structlog
+
+MANAGED_ENV_VARS = frozenset(
+    {
+        "APP_NAME",
+        "APP_ENV",
+        "DEBUG",
+        "LOG_LEVEL",
+        "REQUEST_TIMEOUT_SECONDS",
+        "MAX_LLM_CALLS_PER_QUERY",
+        "MAX_RETRIEVAL_RETRIES",
+        "DEV_MAX_DAILY_USD",
+        "OPENAI_API_KEY",
+        "PORTKEY_API_KEY",
+        "PINECONE_API_KEY",
+        "LLAMA_CLOUD_API_KEY",
+        "LANGCHAIN_API_KEY",
+        "LOGFIRE_TOKEN",
+    }
+)
+
+
+@pytest.fixture(autouse=True)
+def isolated_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Isolate tests from host env vars (case-insensitively) and local .env files."""
+    for env_key in list(os.environ.keys()):
+        if env_key.upper() in MANAGED_ENV_VARS:
+            monkeypatch.delenv(env_key, raising=False)
+    monkeypatch.chdir(tmp_path)
+
+
+@pytest.fixture(autouse=True)
+def reset_logging_state() -> Iterator[None]:
+    """Reset structlog contextvars, root handlers, and named logger levels."""
+    structlog.contextvars.clear_contextvars()
+    structlog.reset_defaults()
+
+    root_logger = logging.getLogger()
+    original_handlers = list(root_logger.handlers)
+    original_root_level = root_logger.level
+    original_named_levels = {
+        name: logger.level
+        for name, logger in logging.Logger.manager.loggerDict.items()
+        if isinstance(logger, logging.Logger)
+    }
+
+    yield
+
+    structlog.contextvars.clear_contextvars()
+    structlog.reset_defaults()
+    root_logger.handlers.clear()
+    root_logger.handlers.extend(original_handlers)
+    root_logger.setLevel(original_root_level)
+
+    for name, logger in logging.Logger.manager.loggerDict.items():
+        if isinstance(logger, logging.Logger):
+            logger.setLevel(original_named_levels.get(name, logging.NOTSET))
