@@ -4,18 +4,19 @@ A production-style technical documentation assistant designed to answer question
 
 ## Current Development Status
 
-**Active Stage:** Phase 2E - Tokenizer-Aware Document Chunking
+**Active Stage:** Phase 2F - Embedding Generation
 
-Implemented through Phase 2E:
+Implemented through Phase 2F:
 - Reproducible Python 3.11.15 environment managed via `uv` (`pyproject.toml` and `uv.lock`), including CPU-only PyTorch routing (`https://download.pytorch.org/whl/cpu`), `sentence-transformers`, `pinecone`, and optional `[ingest]` (`llama-cloud`).
 - Centralized, validated application configuration using Pydantic Settings (`config/settings.py`) covering Phase 1 core settings and Phase 2 ingestion/embedding/Pinecone defaults (`220` payload tokens, `30` nominal overlap, `384` dims, `cosine`, `cost_effective` LlamaParse tier, `2026-11-19` LlamaParse version, `26214400` max document bytes).
 - Structured UTC JSON logging (`src/logging.py`) integrating `structlog` and Python's standard `logging` with `request_id` context isolation and secret/privacy redaction.
 - Manifest-driven local corpus discovery and provenance validation (`src/ingestion/models.py`, `src/ingestion/discovery.py`) featuring strict path/symlink/junction containment checks, hard-link alias rejection, streaming `SHA-256` hashing with file-descriptor consistency verification, verified pre-parse byte reading (`read_verified_document_bytes`), and typed ingestion exceptions.
 - Deterministic Phase 2D document parsing (`src/ingestion/parser.py`) supporting local UTF-8 Markdown/plain-text extraction (`LocalTextParser`) and explicit-opt-in, deadline-bounded LlamaCloud PDF parsing (`LlamaCloudPdfParser`) producing immutable `ParsedDocument` and `ParsedSegment` contracts.
 - Tokenizer-aware Phase 2E chunking (`src/ingestion/tokenizer.py`, `src/ingestion/chunker.py`) featuring lazy, offline-default fast-tokenizer inspection without loading weights (`HuggingFaceFastTokenizer`), MiniLM 256-token sequence ceiling verification, whole-segment offset proposals with untruncated candidate re-tokenization, guaranteed forward progress, and interval-based runtime non-whitespace coverage verification producing immutable `ChunkedDocument` and `DocumentChunk` records.
+- Verified CPU-only Phase 2F embedding generation (`src/ingestion/embedder.py`) featuring lazy offline-default `SentenceTransformerEmbedder`, strict SafeTensors (`use_safetensors=True`), commit-matched snapshot and `modules.json` architecture validation, pre-flight `SentenceTransformer.preprocess(..., processing_kwargs={"text": {"truncation": False}})` checks (batch dimensions, `pad_token_id`, masks, token IDs, and runtime version parity), `torch.inference_mode()`, centralized `math.hypot` L2 normalization, distinct `parameter_dtype` / output dtype tracking, and immutable `EmbeddedDocument` and `EmbeddedChunk` records.
 - Isolated offline unit test suite (`tests/unit/`) with Pytest markers (`local_model`, `integration`) excluded by default unless explicitly opted in.
 
-Future capabilities described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (embedding generation, Pinecone indexing, ingestion registry, Baseline RAG, FlashRank reranking, LangGraph orchestration, NeMo Guardrails, Portkey gateway, RAGAS evaluation, FastAPI, and Streamlit) are planned for subsequent phases and are not yet implemented.
+Future capabilities described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (Pinecone indexing, ingestion registry, Baseline RAG, FlashRank reranking, LangGraph orchestration, NeMo Guardrails, Portkey gateway, RAGAS evaluation, FastAPI, and Streamlit) are planned for subsequent phases and are not yet implemented.
 
 ## Prerequisites
 
@@ -103,7 +104,8 @@ enterprise-agentic-rag/
 │       ├── discovery.py      # Path-safe local discovery, SHA-256 hashing & verified reads
 │       ├── parser.py         # Local UTF-8 & opt-in LlamaCloud PDF parsing
 │       ├── tokenizer.py      # Lazy offline-default fast tokenizer adapter & ceiling checks
-│       └── chunker.py        # Segment-aware sliding-window chunker & coverage check
+│       ├── chunker.py        # Segment-aware sliding-window chunker & coverage check
+│       └── embedder.py       # Offline-default CPU embeddings, pre-flight & L2 norm
 └── tests/
     ├── __init__.py
     ├── conftest.py           # Isolated environment and logging fixtures
@@ -114,5 +116,6 @@ enterprise-agentic-rag/
         ├── test_ingestion_models.py   # Manifest, URL, path, and ingestion model tests
         ├── test_document_discovery.py # Discovery security, hashing & consistency tests
         ├── test_parser.py             # Offline parser routing, LlamaCloud mocks & limits tests
-        └── test_chunker.py            # Offline tokenizer, chunking, budget & coverage tests
+        ├── test_chunker.py            # Offline tokenizer, chunking, budget & coverage tests
+        └── test_embedder.py           # Offline embedder pre-flight, norm & privacy tests
 ```

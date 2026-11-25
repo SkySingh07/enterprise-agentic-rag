@@ -1,13 +1,14 @@
-"""Pydantic models, provenance contracts, and typed errors for Phases 2C–2E.
+"""Pydantic models, provenance contracts, and typed errors for Phases 2C–2F.
 
 This module defines immutable contracts and typed exceptions for Phase 2C
-discovery/provenance, Phase 2D document parsing, and Phase 2E tokenizer-aware
-chunking (no embedding weights, Pinecone indexing, or registry internals).
+discovery/provenance, Phase 2D document parsing, Phase 2E tokenizer-aware
+chunking, and Phase 2F CPU embeddings (no Pinecone or registry internals).
 All model validators operate strictly in memory without filesystem or network I/O.
 """
 
 from __future__ import annotations
 
+import math
 import re
 from datetime import UTC, date, datetime
 from pathlib import Path, PurePosixPath
@@ -19,6 +20,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StrictInt,
     field_validator,
     model_validator,
@@ -37,6 +39,7 @@ SUPPORTED_EXTENSION_TO_TYPE: dict[str, SupportedFileType] = {
 
 _DOCUMENT_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$")
 _SHA256_HEX_PATTERN = re.compile(r"\A[0-9a-f]{64}\Z")
+_COMMIT_HASH_PATTERN = re.compile(r"\A[0-9a-f]{40}\Z")
 _INVALID_PATH_CHARS = frozenset('<>:"|?*')
 _WINDOWS_RESERVED_NAMES = frozenset(
     {
@@ -91,6 +94,14 @@ class ChunkingError(IngestionError):
 
 class TokenizerCacheMissError(ChunkingError):
     """Raised when cached offline tokenizer artifacts are genuinely absent."""
+
+
+class EmbeddingError(IngestionError):
+    """Raised when embedding initialization, verification, or inference fails."""
+
+
+class EmbeddingModelCacheMissError(EmbeddingError):
+    """Raised when cached offline embedding model artifacts are absent."""
 
 
 def _reject_bool_int(value: Any, *, field_name: str = "integer field") -> Any:
@@ -857,6 +868,82 @@ class DocumentChunk(BaseModel):
         return self
 
 
+def _validate_chunk_sequence_consistency(
+    chunks: tuple[DocumentChunk, ...],
+    *,
+    document_id: str,
+    provenance: ManifestEntry,
+    content_hash_sha256: str,
+    parser_name: ParserName,
+    chunking_config: ChunkingConfigSnapshot,
+) -> None:
+    """Verify ordering, provenance, page rules, and budgets across chunk sequences."""
+    prev_seg_index: int | None = None
+    prev_seg_page: int | None = None
+    current_seg_page: int | None = None
+    prev_char_start: int = -1
+    prev_char_end: int = -1
+
+    for expected_idx, chunk in enumerate(chunks):
+        if chunk.chunk_index != expected_idx:
+            raise ValueError("chunks must have sequential 0-based chunk_index values")
+        if chunk.document_id != document_id:
+            raise ValueError("chunk document_id must match document")
+        if chunk.provenance != provenance:
+            raise ValueError("chunk provenance must match document")
+        if chunk.content_hash_sha256 != content_hash_sha256:
+            raise ValueError("chunk content_hash_sha256 must match document")
+        if chunk.payload_token_count > chunking_config.chunk_size_tokens:
+            raise ValueError("chunk payload_token_count exceeds chunk_size_tokens")
+        if chunk.input_token_count > chunking_config.max_sequence_length:
+            raise ValueError("chunk input_token_count exceeds max_sequence_length")
+
+        if parser_name == "local_text" and chunk.page_number is not None:
+            raise ValueError("local_text document chunks must not declare page_number")
+        if parser_name == "llamaparse" and chunk.page_number is None:
+            raise ValueError(
+                "llamaparse document chunks must declare a positive page_number"
+            )
+
+        if prev_seg_index is None:
+            if chunk.segment_index != 0:
+                raise ValueError("chunks must start at contiguous segment_index 0")
+            prev_seg_index = 0
+            if chunk.page_number is not None:
+                prev_seg_page = chunk.page_number
+            current_seg_page = chunk.page_number
+            prev_char_start = chunk.char_start
+            prev_char_end = chunk.char_end
+        elif chunk.segment_index == prev_seg_index + 1:
+            if chunk.page_number is not None:
+                if prev_seg_page is not None and chunk.page_number <= prev_seg_page:
+                    raise ValueError(
+                        "chunk page_number values must strictly increase across "
+                        "segments"
+                    )
+                prev_seg_page = chunk.page_number
+            prev_seg_index = chunk.segment_index
+            current_seg_page = chunk.page_number
+            prev_char_start = chunk.char_start
+            prev_char_end = chunk.char_end
+        elif chunk.segment_index == prev_seg_index:
+            if chunk.page_number != current_seg_page:
+                raise ValueError(
+                    "chunks from the same segment must share the same page_number"
+                )
+            if chunk.char_start <= prev_char_start or chunk.char_end <= prev_char_end:
+                raise ValueError(
+                    "chunks within a segment must advance strictly in "
+                    "character coverage"
+                )
+            prev_char_start = chunk.char_start
+            prev_char_end = chunk.char_end
+        else:
+            raise ValueError(
+                "chunk segment_index values must be contiguous and zero-based"
+            )
+
+
 class ChunkedDocument(BaseModel):
     """Immutable sequence of token-bounded chunks produced from a ParsedDocument."""
 
@@ -952,77 +1039,290 @@ class ChunkedDocument(BaseModel):
             actual_parser_version=self.actual_parser_version,
             parsing_config=self.parsing_config,
         )
+        _validate_chunk_sequence_consistency(
+            self.chunks,
+            document_id=self.document_id,
+            provenance=self.provenance,
+            content_hash_sha256=self.content_hash_sha256,
+            parser_name=self.parser_name,
+            chunking_config=self.chunking_config,
+        )
+        return self
 
-        prev_seg_index: int | None = None
-        prev_seg_page: int | None = None
-        current_seg_page: int | None = None
-        prev_char_start: int = -1
-        prev_char_end: int = -1
 
-        for expected_idx, chunk in enumerate(self.chunks):
-            if chunk.chunk_index != expected_idx:
+EmbeddingNormalizationStrategy = Literal["l2"]
+
+
+class EmbeddingConfigSnapshot(BaseModel):
+    """Immutable snapshot of embedding model identity, precision, and normalization."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
+
+    model_name: str = Field(min_length=1, max_length=200)
+    model_revision: str | None = Field(default=None, min_length=1, max_length=128)
+    revision_verified: StrictBool = False
+    embedding_dimension: StrictInt = Field(ge=1)
+    max_sequence_length: StrictInt = Field(ge=3)
+    device: Literal["cpu"] = "cpu"
+    batch_size: StrictInt = Field(ge=1, le=256)
+    normalization: EmbeddingNormalizationStrategy = "l2"
+    normalization_algorithm_version: str = Field(
+        default="l2-hypot-v1", min_length=1, max_length=64
+    )
+    normalization_tolerance: float = 1e-4
+    min_vector_norm: float = 1e-12
+    has_architectural_normalize: StrictBool = False
+    parameter_dtype: str | None = Field(default=None, min_length=1, max_length=64)
+    requested_output_precision: Literal["float32"] = "float32"
+    observed_output_dtype: str | None = Field(default=None, min_length=1, max_length=64)
+    sentence_transformers_version: str | None = Field(
+        default=None, min_length=1, max_length=64
+    )
+    torch_version: str | None = Field(default=None, min_length=1, max_length=64)
+    transformers_version: str | None = Field(default=None, min_length=1, max_length=64)
+    tokenizers_version: str | None = Field(default=None, min_length=1, max_length=64)
+
+    @field_validator("model_name", "normalization_algorithm_version", mode="before")
+    @classmethod
+    def _strip_required_embed_strings(cls, value: Any) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("Embedding configuration string must be non-empty")
+        return value.strip()
+
+    @field_validator(
+        "model_revision",
+        "parameter_dtype",
+        "observed_output_dtype",
+        "sentence_transformers_version",
+        "torch_version",
+        "transformers_version",
+        "tokenizers_version",
+        mode="before",
+    )
+    @classmethod
+    def _strip_optional_embed_strings(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("Optional embedding metadata field must be a string")
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("Optional embedding metadata field must not be blank")
+        return stripped
+
+    @field_validator("normalization_tolerance", "min_vector_norm", mode="before")
+    @classmethod
+    def _validate_positive_finite_float(cls, value: Any) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("Tolerance/threshold must be a finite float or int")
+        as_float = float(value)
+        if not math.isfinite(as_float) or as_float <= 0.0:
+            raise ValueError("Tolerance/threshold must be finite and > 0")
+        return as_float
+
+    @model_validator(mode="after")
+    def _validate_tolerance_and_revision_flags(self) -> Self:
+        if self.normalization_tolerance > 1e-2:
+            raise ValueError("normalization_tolerance must not exceed 1e-2")
+        if self.min_vector_norm > 1e-4:
+            raise ValueError("min_vector_norm must not exceed 1e-4")
+        if self.revision_verified and (
+            self.model_revision is None
+            or not _COMMIT_HASH_PATTERN.fullmatch(self.model_revision)
+        ):
+            raise ValueError(
+                "revision_verified requires model_revision to be a lowercase "
+                "40-character hexadecimal commit SHA"
+            )
+        return self
+
+
+class EmbeddedChunk(BaseModel):
+    """Immutable chunk paired with its validated, L2-normalized dense vector."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
+
+    chunk: DocumentChunk
+    embedding: tuple[float, ...] = Field(min_length=1)
+
+    @field_validator("embedding", mode="before")
+    @classmethod
+    def _validate_strict_finite_vector(cls, value: Any) -> tuple[float, ...]:
+        if isinstance(value, (str, bytes)) or not hasattr(value, "__iter__"):
+            raise ValueError("embedding must be an iterable sequence of numbers")
+        cleaned: list[float] = []
+        for coord in value:
+            if isinstance(coord, bool) or not isinstance(coord, (int, float)):
                 raise ValueError(
-                    "chunks must have sequential 0-based chunk_index values"
+                    "embedding coordinates must be strict ints or floats (no bool/str)"
                 )
-            if chunk.document_id != self.document_id:
-                raise ValueError("chunk document_id must match ChunkedDocument")
-            if chunk.provenance != self.provenance:
-                raise ValueError("chunk provenance must match ChunkedDocument")
-            if chunk.content_hash_sha256 != self.content_hash_sha256:
-                raise ValueError("chunk content_hash_sha256 must match ChunkedDocument")
-            if chunk.payload_token_count > self.chunking_config.chunk_size_tokens:
-                raise ValueError("chunk payload_token_count exceeds chunk_size_tokens")
-            if chunk.input_token_count > self.chunking_config.max_sequence_length:
-                raise ValueError("chunk input_token_count exceeds max_sequence_length")
+            as_float = float(coord)
+            if not math.isfinite(as_float):
+                raise ValueError("embedding coordinates must be finite")
+            cleaned.append(as_float)
+        if not cleaned:
+            raise ValueError("embedding vector must be non-empty")
+        return tuple(cleaned)
 
-            if self.parser_name == "local_text" and chunk.page_number is not None:
-                raise ValueError(
-                    "local_text document chunks must not declare page_number"
-                )
-            if self.parser_name == "llamaparse" and chunk.page_number is None:
-                raise ValueError(
-                    "llamaparse document chunks must declare a positive page_number"
-                )
+    @model_validator(mode="after")
+    def _require_nonzero_finite_norm(self) -> Self:
+        norm = math.hypot(*self.embedding)
+        if not math.isfinite(norm) or norm <= 0.0:
+            raise ValueError("embedding vector must have a finite, positive L2 norm")
+        return self
 
-            if prev_seg_index is None:
-                if chunk.segment_index != 0:
-                    raise ValueError("chunks must start at contiguous segment_index 0")
-                prev_seg_index = 0
-                if chunk.page_number is not None:
-                    prev_seg_page = chunk.page_number
-                current_seg_page = chunk.page_number
-                prev_char_start = chunk.char_start
-                prev_char_end = chunk.char_end
-            elif chunk.segment_index == prev_seg_index + 1:
-                if chunk.page_number is not None:
-                    if prev_seg_page is not None and chunk.page_number <= prev_seg_page:
-                        raise ValueError(
-                            "chunk page_number values must strictly increase across "
-                            "segments"
-                        )
-                    prev_seg_page = chunk.page_number
-                prev_seg_index = chunk.segment_index
-                current_seg_page = chunk.page_number
-                prev_char_start = chunk.char_start
-                prev_char_end = chunk.char_end
-            elif chunk.segment_index == prev_seg_index:
-                if chunk.page_number != current_seg_page:
-                    raise ValueError(
-                        "chunks from the same segment must share the same page_number"
-                    )
-                if (
-                    chunk.char_start <= prev_char_start
-                    or chunk.char_end <= prev_char_end
-                ):
-                    raise ValueError(
-                        "chunks within a segment must advance strictly in character "
-                        "coverage"
-                    )
-                prev_char_start = chunk.char_start
-                prev_char_end = chunk.char_end
-            else:
+
+class EmbeddedDocument(BaseModel):
+    """Immutable embedded representation preserving full ingestion provenance."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
+
+    document_id: str
+    provenance: ManifestEntry
+    file_type: SupportedFileType
+    content_hash_sha256: str
+    file_size_bytes: StrictInt = Field(gt=0)
+    parser_name: ParserName
+    sdk_version: str | None = Field(default=None, min_length=1, max_length=128)
+    requested_parser_version: str | None = Field(
+        default=None, min_length=1, max_length=64
+    )
+    actual_parser_version: str | None = Field(
+        default=None, min_length=1, max_length=128
+    )
+    parsing_config: ParsingConfigSnapshot
+    chunking_config: ChunkingConfigSnapshot
+    embedding_config: EmbeddingConfigSnapshot
+    chunks: tuple[EmbeddedChunk, ...] = Field(min_length=1)
+    embedded_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @field_validator("document_id", mode="before")
+    @classmethod
+    def _validate_doc_id(cls, value: Any) -> str:
+        if not isinstance(value, str):
+            raise ValueError("document_id must be a string")
+        stripped = value.strip()
+        if not _DOCUMENT_ID_PATTERN.match(stripped):
+            raise ValueError("document_id must match ^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$")
+        return stripped
+
+    @field_validator("content_hash_sha256", mode="before")
+    @classmethod
+    def _validate_sha256(cls, value: Any) -> str:
+        if not isinstance(value, str) or not _SHA256_HEX_PATTERN.fullmatch(value):
+            raise ValueError(
+                "content_hash_sha256 must be a 64-character lowercase hex digest"
+            )
+        return value
+
+    @field_validator(
+        "sdk_version",
+        "requested_parser_version",
+        "actual_parser_version",
+        mode="before",
+    )
+    @classmethod
+    def _strip_optional_parser_versions(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("parser version metadata field must be a string when set")
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("parser version metadata field must not be blank")
+        return stripped
+
+    @field_validator("embedded_at")
+    @classmethod
+    def _normalize_embedded_at_utc(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("embedded_at must be timezone-aware")
+        return value.astimezone(UTC)
+
+    @model_validator(mode="after")
+    def _validate_embedded_document_consistency(self) -> Self:
+        if self.document_id != self.provenance.document_id:
+            raise ValueError("document_id must match provenance.document_id")
+
+        ext = PurePosixPath(self.provenance.relative_path).suffix.lower()
+        derived_type = SUPPORTED_EXTENSION_TO_TYPE.get(ext)
+        if derived_type is None or self.file_type != derived_type:
+            raise ValueError(
+                "file_type must match supported extension derived from provenance"
+            )
+
+        _validate_parser_metadata_consistency(
+            parser_name=self.parser_name,
+            file_type=self.file_type,
+            sdk_version=self.sdk_version,
+            requested_parser_version=self.requested_parser_version,
+            actual_parser_version=self.actual_parser_version,
+            parsing_config=self.parsing_config,
+        )
+
+        if (
+            self.chunking_config.tokenizer_model_name
+            != self.embedding_config.model_name
+        ):
+            raise ValueError(
+                "chunking_config.tokenizer_model_name must match "
+                "embedding_config.model_name"
+            )
+        if (
+            self.chunking_config.max_sequence_length
+            != self.embedding_config.max_sequence_length
+        ):
+            raise ValueError(
+                "chunking_config.max_sequence_length must match "
+                "embedding_config.max_sequence_length"
+            )
+
+        tok_rev = self.chunking_config.tokenizer_revision
+        emb_rev = self.embedding_config.model_revision
+        if (tok_rev is not None or emb_rev is not None) and (
+            tok_rev is None or emb_rev is None or tok_rev != emb_rev
+        ):
+            raise ValueError(
+                "chunking tokenizer_revision and embedding model_revision "
+                "must match when either is known"
+            )
+
+        doc_chunks = tuple(ec.chunk for ec in self.chunks)
+        _validate_chunk_sequence_consistency(
+            doc_chunks,
+            document_id=self.document_id,
+            provenance=self.provenance,
+            content_hash_sha256=self.content_hash_sha256,
+            parser_name=self.parser_name,
+            chunking_config=self.chunking_config,
+        )
+
+        expected_dim = self.embedding_config.embedding_dimension
+        min_norm = self.embedding_config.min_vector_norm
+        tol = self.embedding_config.normalization_tolerance
+        for ec in self.chunks:
+            if len(ec.embedding) != expected_dim:
                 raise ValueError(
-                    "chunk segment_index values must be contiguous and zero-based"
+                    "embedding vector length must match embedding_dimension"
+                )
+            norm = math.hypot(*ec.embedding)
+            if not math.isfinite(norm) or norm < min_norm:
+                raise ValueError("embedding vector norm is zero or sub-minimum")
+            if abs(norm - 1.0) > tol:
+                raise ValueError(
+                    "embedding vector L2 norm deviates outside normalization tolerance"
                 )
 
         return self

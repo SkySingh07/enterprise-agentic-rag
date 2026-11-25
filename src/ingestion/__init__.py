@@ -1,10 +1,16 @@
-"""Document ingestion package (Phases 2C–2E: discovery, parsing, and chunking)."""
+"""Document ingestion package (Phases 2C–2F: discovery through embeddings)."""
 
 from src.ingestion.chunker import chunk_parsed_document
 from src.ingestion.discovery import (
     compute_sha256_streaming,
     discover_documents,
     read_verified_document_bytes,
+)
+from src.ingestion.embedder import (
+    EmbeddingBackend,
+    EmbeddingCapabilities,
+    SentenceTransformerEmbedder,
+    embed_chunked_document,
 )
 from src.ingestion.models import (
     ChunkedDocument,
@@ -17,6 +23,12 @@ from src.ingestion.models import (
     DiscoveryResult,
     DocumentChunk,
     Domain,
+    EmbeddedChunk,
+    EmbeddedDocument,
+    EmbeddingConfigSnapshot,
+    EmbeddingError,
+    EmbeddingModelCacheMissError,
+    EmbeddingNormalizationStrategy,
     IngestionError,
     LlamaParseTier,
     ManifestEntry,
@@ -62,6 +74,14 @@ __all__ = [
     "DocumentChunk",
     "DocumentParser",
     "Domain",
+    "EmbeddedChunk",
+    "EmbeddedDocument",
+    "EmbeddingBackend",
+    "EmbeddingCapabilities",
+    "EmbeddingConfigSnapshot",
+    "EmbeddingError",
+    "EmbeddingModelCacheMissError",
+    "EmbeddingNormalizationStrategy",
     "HuggingFaceFastTokenizer",
     "IngestionError",
     "LlamaCloudPdfParser",
@@ -78,6 +98,7 @@ __all__ = [
     "ParsingSecurityError",
     "ParsingSourceError",
     "PathSecurityError",
+    "SentenceTransformerEmbedder",
     "SupportedFileType",
     "TokenizerAdapter",
     "TokenizerCacheMissError",
@@ -86,6 +107,7 @@ __all__ = [
     "chunk_parsed_document",
     "compute_sha256_streaming",
     "discover_documents",
+    "embed_chunked_document",
     "parse_discovered_document",
     "read_verified_document_bytes",
 ]
