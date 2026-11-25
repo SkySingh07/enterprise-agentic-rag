@@ -1,15 +1,21 @@
-"""Document ingestion package (Phase 2C discovery & Phase 2D parsing)."""
+"""Document ingestion package (Phases 2C–2E: discovery, parsing, and chunking)."""
 
+from src.ingestion.chunker import chunk_parsed_document
 from src.ingestion.discovery import (
     compute_sha256_streaming,
     discover_documents,
     read_verified_document_bytes,
 )
 from src.ingestion.models import (
+    ChunkedDocument,
+    ChunkingAlgorithmName,
+    ChunkingConfigSnapshot,
+    ChunkingError,
     CorpusManifest,
     DiscoveredDocument,
     DiscoveryError,
     DiscoveryResult,
+    DocumentChunk,
     Domain,
     IngestionError,
     LlamaParseTier,
@@ -25,6 +31,7 @@ from src.ingestion.models import (
     ParsingSourceError,
     PathSecurityError,
     SupportedFileType,
+    TokenizerCacheMissError,
 )
 from src.ingestion.parser import (
     DocumentParser,
@@ -32,14 +39,30 @@ from src.ingestion.parser import (
     LocalTextParser,
     parse_discovered_document,
 )
+from src.ingestion.tokenizer import (
+    MINILM_MAX_SEQUENCE_LENGTH,
+    MINILM_MODEL_NAME,
+    HuggingFaceFastTokenizer,
+    TokenizerAdapter,
+    TokenizerCapabilities,
+    TokenizerEncoding,
+)
 
 __all__ = [
+    "MINILM_MAX_SEQUENCE_LENGTH",
+    "MINILM_MODEL_NAME",
+    "ChunkedDocument",
+    "ChunkingAlgorithmName",
+    "ChunkingConfigSnapshot",
+    "ChunkingError",
     "CorpusManifest",
     "DiscoveredDocument",
     "DiscoveryError",
     "DiscoveryResult",
+    "DocumentChunk",
     "DocumentParser",
     "Domain",
+    "HuggingFaceFastTokenizer",
     "IngestionError",
     "LlamaCloudPdfParser",
     "LlamaParseTier",
@@ -56,6 +79,11 @@ __all__ = [
     "ParsingSourceError",
     "PathSecurityError",
     "SupportedFileType",
+    "TokenizerAdapter",
+    "TokenizerCacheMissError",
+    "TokenizerCapabilities",
+    "TokenizerEncoding",
+    "chunk_parsed_document",
     "compute_sha256_streaming",
     "discover_documents",
     "parse_discovered_document",

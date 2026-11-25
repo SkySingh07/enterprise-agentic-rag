@@ -268,14 +268,22 @@ def test_duplicate_ids_and_case_insensitive_duplicate_paths_rejected() -> None:
 
 
 def test_ingestion_package_public_exports() -> None:
-    """src.ingestion exposes expected public Phase 2C and Phase 2D interfaces."""
+    """src.ingestion exposes expected public Phase 2C, 2D, and 2E interfaces."""
     expected = {
+        "MINILM_MAX_SEQUENCE_LENGTH",
+        "MINILM_MODEL_NAME",
+        "ChunkedDocument",
+        "ChunkingAlgorithmName",
+        "ChunkingConfigSnapshot",
+        "ChunkingError",
         "CorpusManifest",
         "DiscoveredDocument",
         "DiscoveryError",
         "DiscoveryResult",
+        "DocumentChunk",
         "DocumentParser",
         "Domain",
+        "HuggingFaceFastTokenizer",
         "IngestionError",
         "LlamaCloudPdfParser",
         "LlamaParseTier",
@@ -292,6 +300,11 @@ def test_ingestion_package_public_exports() -> None:
         "ParsingSourceError",
         "PathSecurityError",
         "SupportedFileType",
+        "TokenizerAdapter",
+        "TokenizerCacheMissError",
+        "TokenizerCapabilities",
+        "TokenizerEncoding",
+        "chunk_parsed_document",
         "compute_sha256_streaming",
         "discover_documents",
         "parse_discovered_document",

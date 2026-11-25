@@ -1,10 +1,12 @@
-"""Pydantic models, provenance contracts, and typed errors for Phases 2C–2D.
+"""Pydantic models, provenance contracts, and typed errors for Phases 2C–2E.
 
 This module defines immutable contracts and typed exceptions for Phase 2C
-discovery/provenance and Phase 2D document parsing (no chunking, embedding,
-vector-store, or registry internals).
+discovery/provenance, Phase 2D document parsing, and Phase 2E tokenizer-aware
+chunking (no embedding weights, Pinecone indexing, or registry internals).
 All model validators operate strictly in memory without filesystem or network I/O.
 """
+
+from __future__ import annotations
 
 import re
 from datetime import UTC, date, datetime
@@ -17,6 +19,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictInt,
     field_validator,
     model_validator,
 )
@@ -80,6 +83,53 @@ class ParsingSourceError(ParsingError):
 
 class ParsingSecurityError(ParsingError):
     """Raised when pre-parse containment, link, or reparse security checks fail."""
+
+
+class ChunkingError(IngestionError):
+    """Raised when tokenizer loading, capability verification, or chunking fails."""
+
+
+class TokenizerCacheMissError(ChunkingError):
+    """Raised when cached offline tokenizer artifacts are genuinely absent."""
+
+
+def _reject_bool_int(value: Any, *, field_name: str = "integer field") -> Any:
+    if isinstance(value, bool):
+        raise ValueError(f"{field_name} must not be a boolean")
+    return value
+
+
+def _validate_parser_metadata_consistency(
+    *,
+    parser_name: ParserName,
+    file_type: SupportedFileType,
+    sdk_version: str | None,
+    requested_parser_version: str | None,
+    actual_parser_version: str | None,
+    parsing_config: ParsingConfigSnapshot,
+) -> None:
+    if parser_name != parsing_config.parser_name:
+        raise ValueError("parser_name must match parsing_config.parser_name")
+    if parser_name == "local_text":
+        if file_type not in ("md", "txt"):
+            raise ValueError("local_text parser only supports md and txt files")
+        if sdk_version is not None:
+            raise ValueError("local_text document cannot declare sdk_version")
+        if requested_parser_version is not None:
+            raise ValueError(
+                "local_text document cannot declare requested_parser_version"
+            )
+        if actual_parser_version is None:
+            raise ValueError(
+                "local_text document must explicitly record actual_parser_version"
+            )
+    else:
+        if file_type != "pdf":
+            raise ValueError("llamaparse parser only supports pdf files")
+        if requested_parser_version != parsing_config.llamaparse_version:
+            raise ValueError(
+                "requested_parser_version must match parsing_config.llamaparse_version"
+            )
 
 
 _LLAMAPARSE_VERSION_PATTERN = re.compile(r"\A(latest|\d{4}-\d{2}-\d{2})\Z")
@@ -612,30 +662,14 @@ class ParsedDocument(BaseModel):
                 "file_type must match supported extension derived from provenance"
             )
 
-        if self.parser_name != self.parsing_config.parser_name:
-            raise ValueError("parser_name must match parsing_config.parser_name")
-
-        if self.parser_name == "local_text":
-            if self.file_type not in ("md", "txt"):
-                raise ValueError("local_text parser only supports md and txt files")
-            if self.sdk_version is not None:
-                raise ValueError("local_text document cannot declare sdk_version")
-            if self.requested_parser_version is not None:
-                raise ValueError(
-                    "local_text document cannot declare requested_parser_version"
-                )
-            if self.actual_parser_version is None:
-                raise ValueError(
-                    "local_text document must explicitly record actual_parser_version"
-                )
-        else:
-            if self.file_type != "pdf":
-                raise ValueError("llamaparse parser only supports pdf files")
-            if self.requested_parser_version != self.parsing_config.llamaparse_version:
-                raise ValueError(
-                    "requested_parser_version must match "
-                    "parsing_config.llamaparse_version"
-                )
+        _validate_parser_metadata_consistency(
+            parser_name=self.parser_name,
+            file_type=self.file_type,
+            sdk_version=self.sdk_version,
+            requested_parser_version=self.requested_parser_version,
+            actual_parser_version=self.actual_parser_version,
+            parsing_config=self.parsing_config,
+        )
 
         previous_page: int | None = None
         for expected_idx, segment in enumerate(self.segments):
@@ -661,3 +695,334 @@ class ParsedDocument(BaseModel):
     def full_text(self) -> str:
         """Return full extracted document text derived from immutable segments."""
         return "\n\n".join(segment.text for segment in self.segments)
+
+
+ChunkingAlgorithmName = Literal["token_sliding_window"]
+
+
+class ChunkingConfigSnapshot(BaseModel):
+    """Immutable snapshot of tokenizer-aware chunking configuration."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
+
+    algorithm_name: ChunkingAlgorithmName = "token_sliding_window"
+    algorithm_version: str = Field(default="1.0", min_length=1, max_length=64)
+    tokenizer_model_name: str = Field(min_length=1, max_length=200)
+    tokenizer_revision: str | None = Field(default=None, min_length=1, max_length=128)
+    transformers_version: str | None = Field(default=None, min_length=1, max_length=64)
+    tokenizers_version: str | None = Field(default=None, min_length=1, max_length=64)
+    chunk_size_tokens: StrictInt = Field(ge=1)
+    chunk_overlap_tokens: StrictInt = Field(ge=0)
+    max_sequence_length: StrictInt = Field(ge=3)
+    special_token_count: StrictInt = Field(ge=0)
+    input_prefix: str = ""
+    prefix_token_count: StrictInt = Field(default=0, ge=0)
+
+    @field_validator(
+        "algorithm_version",
+        "tokenizer_model_name",
+        mode="before",
+    )
+    @classmethod
+    def _strip_required_strings(cls, value: Any) -> str:
+        if not isinstance(value, str):
+            raise ValueError("Configuration string field must be a string")
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("Configuration string field must not be blank")
+        return stripped
+
+    @field_validator(
+        "tokenizer_revision",
+        "transformers_version",
+        "tokenizers_version",
+        mode="before",
+    )
+    @classmethod
+    def _strip_optional_strings(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("Optional configuration metadata field must be a string")
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("Optional configuration metadata field must not be blank")
+        return stripped
+
+    @field_validator(
+        "chunk_size_tokens",
+        "chunk_overlap_tokens",
+        "max_sequence_length",
+        "special_token_count",
+        "prefix_token_count",
+        mode="before",
+    )
+    @classmethod
+    def _reject_bool_ints(cls, value: Any) -> Any:
+        return _reject_bool_int(value, field_name="ChunkingConfigSnapshot integer")
+
+    @model_validator(mode="after")
+    def _validate_token_budget_invariants(self) -> Self:
+        if self.chunk_overlap_tokens >= self.chunk_size_tokens:
+            raise ValueError(
+                "chunk_overlap_tokens must be strictly less than chunk_size_tokens"
+            )
+        total_conservative = (
+            self.chunk_size_tokens + self.special_token_count + self.prefix_token_count
+        )
+        if total_conservative > self.max_sequence_length:
+            raise ValueError(
+                "chunk_size_tokens + special_token_count + prefix_token_count "
+                "exceeds max_sequence_length"
+            )
+        return self
+
+
+class DocumentChunk(BaseModel):
+    """Immutable chunk preserving exact source slice, provenance, and token counts."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
+
+    document_id: str
+    provenance: ManifestEntry
+    content_hash_sha256: str
+    chunk_index: StrictInt = Field(ge=0)
+    segment_index: StrictInt = Field(ge=0)
+    page_number: StrictInt | None = Field(default=None, ge=1)
+    char_start: StrictInt = Field(ge=0)
+    char_end: StrictInt = Field(gt=0)
+    text: str
+    payload_token_count: StrictInt = Field(ge=1)
+    input_token_count: StrictInt = Field(ge=1)
+
+    @field_validator("document_id", mode="before")
+    @classmethod
+    def _validate_doc_id(cls, value: Any) -> str:
+        if not isinstance(value, str):
+            raise ValueError("document_id must be a string")
+        stripped = value.strip()
+        if not _DOCUMENT_ID_PATTERN.match(stripped):
+            raise ValueError("document_id must match ^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$")
+        return stripped
+
+    @field_validator("content_hash_sha256", mode="before")
+    @classmethod
+    def _validate_sha256(cls, value: Any) -> str:
+        if not isinstance(value, str) or not _SHA256_HEX_PATTERN.fullmatch(value):
+            raise ValueError(
+                "content_hash_sha256 must be a 64-character lowercase hex digest"
+            )
+        return value
+
+    @field_validator(
+        "chunk_index",
+        "segment_index",
+        "page_number",
+        "char_start",
+        "char_end",
+        "payload_token_count",
+        "input_token_count",
+        mode="before",
+    )
+    @classmethod
+    def _reject_bool_fields(cls, value: Any) -> Any:
+        return _reject_bool_int(value, field_name="DocumentChunk integer field")
+
+    @field_validator("text")
+    @classmethod
+    def _require_non_blank_text(cls, value: str) -> str:
+        if not value or not value.strip():
+            raise ValueError("DocumentChunk text must be non-empty and non-whitespace")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_chunk_consistency(self) -> Self:
+        if self.document_id != self.provenance.document_id:
+            raise ValueError("document_id must match provenance.document_id")
+        if self.char_end <= self.char_start:
+            raise ValueError("char_end must be strictly greater than char_start")
+        expected_len = self.char_end - self.char_start
+        if len(self.text) != expected_len:
+            raise ValueError(
+                "text length must match half-open slice length (char_end - char_start)"
+            )
+        return self
+
+
+class ChunkedDocument(BaseModel):
+    """Immutable sequence of token-bounded chunks produced from a ParsedDocument."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
+
+    document_id: str
+    provenance: ManifestEntry
+    file_type: SupportedFileType
+    content_hash_sha256: str
+    file_size_bytes: StrictInt = Field(gt=0)
+    parser_name: ParserName
+    sdk_version: str | None = Field(default=None, min_length=1, max_length=128)
+    requested_parser_version: str | None = Field(
+        default=None, min_length=1, max_length=64
+    )
+    actual_parser_version: str | None = Field(
+        default=None, min_length=1, max_length=128
+    )
+    parsing_config: ParsingConfigSnapshot
+    chunking_config: ChunkingConfigSnapshot
+    chunks: tuple[DocumentChunk, ...] = Field(min_length=1)
+    chunked_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @field_validator("document_id", mode="before")
+    @classmethod
+    def _validate_doc_id(cls, value: Any) -> str:
+        if not isinstance(value, str):
+            raise ValueError("document_id must be a string")
+        stripped = value.strip()
+        if not _DOCUMENT_ID_PATTERN.match(stripped):
+            raise ValueError("document_id must match ^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$")
+        return stripped
+
+    @field_validator("content_hash_sha256", mode="before")
+    @classmethod
+    def _validate_sha256(cls, value: Any) -> str:
+        if not isinstance(value, str) or not _SHA256_HEX_PATTERN.fullmatch(value):
+            raise ValueError(
+                "content_hash_sha256 must be a 64-character lowercase hex digest"
+            )
+        return value
+
+    @field_validator("file_size_bytes", mode="before")
+    @classmethod
+    def _reject_bool_file_size(cls, value: Any) -> Any:
+        return _reject_bool_int(value, field_name="file_size_bytes")
+
+    @field_validator(
+        "sdk_version",
+        "requested_parser_version",
+        "actual_parser_version",
+        mode="before",
+    )
+    @classmethod
+    def _strip_optional_parser_versions(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("parser version metadata field must be a string when set")
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("parser version metadata field must not be blank")
+        return stripped
+
+    @field_validator("chunked_at")
+    @classmethod
+    def _normalize_chunked_at_utc(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("chunked_at must be timezone-aware")
+        return value.astimezone(UTC)
+
+    @model_validator(mode="after")
+    def _validate_chunked_document_consistency(self) -> Self:
+        if self.document_id != self.provenance.document_id:
+            raise ValueError("document_id must match provenance.document_id")
+
+        ext = PurePosixPath(self.provenance.relative_path).suffix.lower()
+        derived_type = SUPPORTED_EXTENSION_TO_TYPE.get(ext)
+        if derived_type is None or self.file_type != derived_type:
+            raise ValueError(
+                "file_type must match supported extension derived from provenance"
+            )
+
+        _validate_parser_metadata_consistency(
+            parser_name=self.parser_name,
+            file_type=self.file_type,
+            sdk_version=self.sdk_version,
+            requested_parser_version=self.requested_parser_version,
+            actual_parser_version=self.actual_parser_version,
+            parsing_config=self.parsing_config,
+        )
+
+        prev_seg_index: int | None = None
+        prev_seg_page: int | None = None
+        current_seg_page: int | None = None
+        prev_char_start: int = -1
+        prev_char_end: int = -1
+
+        for expected_idx, chunk in enumerate(self.chunks):
+            if chunk.chunk_index != expected_idx:
+                raise ValueError(
+                    "chunks must have sequential 0-based chunk_index values"
+                )
+            if chunk.document_id != self.document_id:
+                raise ValueError("chunk document_id must match ChunkedDocument")
+            if chunk.provenance != self.provenance:
+                raise ValueError("chunk provenance must match ChunkedDocument")
+            if chunk.content_hash_sha256 != self.content_hash_sha256:
+                raise ValueError("chunk content_hash_sha256 must match ChunkedDocument")
+            if chunk.payload_token_count > self.chunking_config.chunk_size_tokens:
+                raise ValueError("chunk payload_token_count exceeds chunk_size_tokens")
+            if chunk.input_token_count > self.chunking_config.max_sequence_length:
+                raise ValueError("chunk input_token_count exceeds max_sequence_length")
+
+            if self.parser_name == "local_text" and chunk.page_number is not None:
+                raise ValueError(
+                    "local_text document chunks must not declare page_number"
+                )
+            if self.parser_name == "llamaparse" and chunk.page_number is None:
+                raise ValueError(
+                    "llamaparse document chunks must declare a positive page_number"
+                )
+
+            if prev_seg_index is None:
+                if chunk.segment_index != 0:
+                    raise ValueError("chunks must start at contiguous segment_index 0")
+                prev_seg_index = 0
+                if chunk.page_number is not None:
+                    prev_seg_page = chunk.page_number
+                current_seg_page = chunk.page_number
+                prev_char_start = chunk.char_start
+                prev_char_end = chunk.char_end
+            elif chunk.segment_index == prev_seg_index + 1:
+                if chunk.page_number is not None:
+                    if prev_seg_page is not None and chunk.page_number <= prev_seg_page:
+                        raise ValueError(
+                            "chunk page_number values must strictly increase across "
+                            "segments"
+                        )
+                    prev_seg_page = chunk.page_number
+                prev_seg_index = chunk.segment_index
+                current_seg_page = chunk.page_number
+                prev_char_start = chunk.char_start
+                prev_char_end = chunk.char_end
+            elif chunk.segment_index == prev_seg_index:
+                if chunk.page_number != current_seg_page:
+                    raise ValueError(
+                        "chunks from the same segment must share the same page_number"
+                    )
+                if (
+                    chunk.char_start <= prev_char_start
+                    or chunk.char_end <= prev_char_end
+                ):
+                    raise ValueError(
+                        "chunks within a segment must advance strictly in character "
+                        "coverage"
+                    )
+                prev_char_start = chunk.char_start
+                prev_char_end = chunk.char_end
+            else:
+                raise ValueError(
+                    "chunk segment_index values must be contiguous and zero-based"
+                )
+
+        return self
