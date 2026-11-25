@@ -1,6 +1,10 @@
-"""Document ingestion package (Phase 2C: models, discovery, and provenance)."""
+"""Document ingestion package (Phase 2C discovery & Phase 2D parsing)."""
 
-from src.ingestion.discovery import compute_sha256_streaming, discover_documents
+from src.ingestion.discovery import (
+    compute_sha256_streaming,
+    discover_documents,
+    read_verified_document_bytes,
+)
 from src.ingestion.models import (
     CorpusManifest,
     DiscoveredDocument,
@@ -8,11 +12,25 @@ from src.ingestion.models import (
     DiscoveryResult,
     Domain,
     IngestionError,
+    LlamaParseTier,
     ManifestEntry,
     ManifestValidationError,
+    ParsedDocument,
+    ParsedSegment,
     ParserHint,
+    ParserName,
+    ParsingConfigSnapshot,
+    ParsingError,
+    ParsingSecurityError,
+    ParsingSourceError,
     PathSecurityError,
     SupportedFileType,
+)
+from src.ingestion.parser import (
+    DocumentParser,
+    LlamaCloudPdfParser,
+    LocalTextParser,
+    parse_discovered_document,
 )
 
 __all__ = [
@@ -20,13 +38,26 @@ __all__ = [
     "DiscoveredDocument",
     "DiscoveryError",
     "DiscoveryResult",
+    "DocumentParser",
     "Domain",
     "IngestionError",
+    "LlamaCloudPdfParser",
+    "LlamaParseTier",
+    "LocalTextParser",
     "ManifestEntry",
     "ManifestValidationError",
+    "ParsedDocument",
+    "ParsedSegment",
     "ParserHint",
+    "ParserName",
+    "ParsingConfigSnapshot",
+    "ParsingError",
+    "ParsingSecurityError",
+    "ParsingSourceError",
     "PathSecurityError",
     "SupportedFileType",
     "compute_sha256_streaming",
     "discover_documents",
+    "parse_discovered_document",
+    "read_verified_document_bytes",
 ]

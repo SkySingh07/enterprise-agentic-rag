@@ -186,6 +186,24 @@ class Settings(BaseSettings):
         default="cost_effective",
         description="LlamaParse v2 parsing tier (defaults to cost_effective).",
     )
+    llamaparse_version: str = Field(
+        default="2026-11-19",
+        min_length=1,
+        max_length=64,
+        pattern=r"^(latest|\d{4}-\d{2}-\d{2})$",
+        description=(
+            "Requested LlamaParse API version ('YYYY-MM-DD' dated pin or 'latest')."
+        ),
+    )
+    max_document_bytes: int = Field(
+        default=26_214_400,
+        ge=1024,
+        le=104_857_600,
+        description=(
+            "Maximum document size in bytes for verified parsing snapshots "
+            "(1 KiB to 100 MiB; default 25 MiB)."
+        ),
+    )
 
     # Optional external service credentials (Phase 1-2B require none)
     openai_api_key: SecretStr | None = Field(
@@ -220,6 +238,7 @@ class Settings(BaseSettings):
         "pinecone_namespace_kubernetes",
         "pinecone_namespace_intel",
         "pinecone_namespace_networking",
+        "llamaparse_version",
         mode="before",
     )
     @classmethod

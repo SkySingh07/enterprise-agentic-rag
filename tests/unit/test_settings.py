@@ -44,6 +44,8 @@ def test_default_configuration_without_credentials() -> None:
     assert settings.vector_store_timeout_seconds == 30
     assert settings.ingestion_verification_max_polls == 5
     assert settings.llamaparse_tier == "cost_effective"
+    assert settings.llamaparse_version == "2026-11-19"
+    assert settings.max_document_bytes == 26_214_400
 
 
 def test_environment_variable_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -204,6 +206,10 @@ def test_exact_boundary_values_accepted() -> None:
         ("ingestion_verification_max_polls", 0),
         ("ingestion_verification_max_polls", 21),
         ("llamaparse_tier", "unsupported_tier"),
+        ("llamaparse_version", "  "),
+        ("llamaparse_version", "v1.0.0"),
+        ("max_document_bytes", 1023),
+        ("max_document_bytes", 104_857_601),
     ],
 )
 def test_invalid_configuration_values_rejected(
@@ -258,6 +264,8 @@ def test_phase2_environment_variable_overrides(
     monkeypatch.setenv("INGESTION_PARSE_TIMEOUT_SECONDS", "240")
     monkeypatch.setenv("VECTOR_STORE_TIMEOUT_SECONDS", "45")
     monkeypatch.setenv("INGESTION_VERIFICATION_MAX_POLLS", "8")
+    monkeypatch.setenv("LLAMAPARSE_VERSION", "2026-11-12")
+    monkeypatch.setenv("MAX_DOCUMENT_BYTES", "1048576")
 
     settings = get_settings(env_file=None)
 
@@ -268,6 +276,8 @@ def test_phase2_environment_variable_overrides(
     assert settings.pinecone_index_name == "custom-rag-idx-1"
     assert settings.pinecone_metric == "cosine"
     assert settings.llamaparse_tier == "fast"
+    assert settings.llamaparse_version == "2026-11-12"
+    assert settings.max_document_bytes == 1_048_576
     assert settings.ingestion_parse_timeout_seconds == 240
     assert settings.vector_store_timeout_seconds == 45
     assert settings.ingestion_verification_max_polls == 8
@@ -360,6 +370,7 @@ def test_phase2_exact_boundary_values_accepted() -> None:
         ingestion_parse_timeout_seconds=10,
         vector_store_timeout_seconds=1,
         ingestion_verification_max_polls=1,
+        max_document_bytes=1024,
     )
     assert min_phase2.embedding_batch_size == 1
     assert min_phase2.chunk_size_tokens == 16
@@ -367,6 +378,7 @@ def test_phase2_exact_boundary_values_accepted() -> None:
     assert min_phase2.ingestion_parse_timeout_seconds == 10
     assert min_phase2.vector_store_timeout_seconds == 1
     assert min_phase2.ingestion_verification_max_polls == 1
+    assert min_phase2.max_document_bytes == 1024
 
     max_phase2 = Settings(
         _env_file=None,
@@ -374,11 +386,15 @@ def test_phase2_exact_boundary_values_accepted() -> None:
         ingestion_parse_timeout_seconds=600,
         vector_store_timeout_seconds=120,
         ingestion_verification_max_polls=20,
+        max_document_bytes=104_857_600,
+        llamaparse_version="latest",
     )
     assert max_phase2.embedding_batch_size == 256
     assert max_phase2.ingestion_parse_timeout_seconds == 600
     assert max_phase2.vector_store_timeout_seconds == 120
     assert max_phase2.ingestion_verification_max_polls == 20
+    assert max_phase2.max_document_bytes == 104_857_600
+    assert max_phase2.llamaparse_version == "latest"
 
 
 def test_non_default_embedding_model_identifier_accepted() -> None:

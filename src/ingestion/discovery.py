@@ -38,6 +38,7 @@ from src.logging import get_logger
 logger = get_logger(__name__)
 
 _DEFAULT_HASH_CHUNK_SIZE = 65_536
+_DEFAULT_MAX_DOCUMENT_BYTES = 26_214_400
 
 
 def _validate_chunk_size(chunk_size: Any) -> int:
@@ -47,6 +48,13 @@ def _validate_chunk_size(chunk_size: Any) -> int:
     if chunk_size <= 0:
         raise ValueError("chunk_size must be a positive integer")
     return chunk_size
+
+
+def _validate_max_bytes(max_bytes: Any) -> int:
+    """Validate that max_bytes is a positive non-boolean integer."""
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0:
+        raise ValueError("max_bytes must be a positive integer")
+    return max_bytes
 
 
 def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -133,18 +141,25 @@ def _metadata_matches_pre_open(
     )
 
 
-def _hash_fd_with_consistency_checks(
+def _stream_fd_with_consistency_checks(
     target: Path,
     *,
     pre_stat: os.stat_result,
     chunk_size: int = _DEFAULT_HASH_CHUNK_SIZE,
-) -> tuple[str, int, tuple[int, int]]:
-    """Stream-hash a verified regular file descriptor and detect mid-read changes.
+    max_bytes: int | None = None,
+    capture_bytes: bool = False,
+) -> tuple[str, int, tuple[int, int], bytes]:
+    """Stream-hash (and optionally capture) a verified regular file descriptor.
 
-    Returns ``(sha256_hex, bytes_read, (st_dev, st_ino))``.
+    Returns ``(sha256_hex, bytes_read, (st_dev, st_ino), raw_bytes)``.
+    When ``capture_bytes`` is False, ``raw_bytes`` is ``b""`` to keep discovery
+    memory bounded.
     """
     if not stat.S_ISREG(pre_stat.st_mode):
         raise DiscoveryError("Target document is not a regular file")
+
+    if max_bytes is not None and pre_stat.st_size > max_bytes:
+        raise DiscoveryError("Target document exceeds maximum allowed byte size")
 
     open_flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
@@ -189,12 +204,27 @@ def _hash_fd_with_consistency_checks(
             if stat_before.st_size <= 0:
                 raise DiscoveryError("Target document file is empty")
 
+            if max_bytes is not None and stat_before.st_size > max_bytes:
+                raise DiscoveryError(
+                    "Target document exceeds maximum allowed byte size"
+                )
+
             hasher = hashlib.sha256()
+            buffer = bytearray() if capture_bytes else None
             bytes_read = 0
             try:
                 while chunk := stream.read(chunk_size):
-                    bytes_read += len(chunk)
+                    next_total = bytes_read + len(chunk)
+                    if max_bytes is not None and next_total > max_bytes:
+                        raise DiscoveryError(
+                            "Target document exceeds maximum allowed byte size"
+                        )
+                    bytes_read = next_total
                     hasher.update(chunk)
+                    if buffer is not None:
+                        buffer.extend(chunk)
+            except DiscoveryError:
+                raise
             except OSError:
                 raise DiscoveryError("Error reading target document bytes") from None
 
@@ -238,6 +268,7 @@ def _hash_fd_with_consistency_checks(
                 hasher.hexdigest(),
                 bytes_read,
                 (stat_before.st_dev, stat_before.st_ino),
+                bytes(buffer) if buffer is not None else b"",
             )
     except (DiscoveryError, PathSecurityError):
         raise
@@ -245,6 +276,91 @@ def _hash_fd_with_consistency_checks(
         raise DiscoveryError(
             "Filesystem failure while closing document stream"
         ) from None
+
+
+def _hash_fd_with_consistency_checks(
+    target: Path,
+    *,
+    pre_stat: os.stat_result,
+    chunk_size: int = _DEFAULT_HASH_CHUNK_SIZE,
+) -> tuple[str, int, tuple[int, int]]:
+    """Stream-hash a verified regular file descriptor and detect mid-read changes.
+
+    Returns ``(sha256_hex, bytes_read, (st_dev, st_ino))``.
+    """
+    digest, bytes_read, file_id, _ = _stream_fd_with_consistency_checks(
+        target,
+        pre_stat=pre_stat,
+        chunk_size=chunk_size,
+        max_bytes=None,
+        capture_bytes=False,
+    )
+    return digest, bytes_read, file_id
+
+
+def read_verified_document_bytes(
+    document: DiscoveredDocument,
+    *,
+    raw_root: Path,
+    max_bytes: int = _DEFAULT_MAX_DOCUMENT_BYTES,
+) -> bytes:
+    """Re-verify containment, byte limit, size, and SHA-256 before reading bytes.
+
+    Args:
+        document: Immutable discovery record returned by ``discover_documents``.
+        raw_root: Expected corpus raw root boundary containing ``document``.
+        max_bytes: Maximum allowed document payload size in bytes.
+
+    Returns:
+        Verified raw document bytes matching ``document.content_hash_sha256``.
+    """
+    if not isinstance(document, DiscoveredDocument):
+        raise TypeError("document must be a DiscoveredDocument instance")
+    if not isinstance(raw_root, Path):
+        raise TypeError("raw_root must be a pathlib.Path instance")
+    validated_max_bytes = _validate_max_bytes(max_bytes)
+
+    raw_root_stat = _stat_no_follow(raw_root)
+    if _is_reparse_from_stat(raw_root_stat):
+        raise PathSecurityError(
+            "raw_root cannot be a symbolic link, junction, or reparse point"
+        )
+    if not stat.S_ISDIR(raw_root_stat.st_mode):
+        raise DiscoveryError("raw_root must be an existing directory")
+
+    try:
+        raw_root_resolved = raw_root.resolve(strict=True)
+    except FileNotFoundError:
+        raise DiscoveryError("raw_root directory does not exist") from None
+    except OSError:
+        raise DiscoveryError("Unable to resolve raw_root directory") from None
+
+    if not document.resolved_path.is_relative_to(raw_root_resolved):
+        raise PathSecurityError(
+            "Document resolved_path is outside raw_root containment boundary"
+        )
+
+    relative_parts = PurePosixPath(document.provenance.relative_path).parts
+    reconstructed, pre_stat = _verify_containment_and_no_links(
+        raw_root_resolved, relative_parts
+    )
+    if reconstructed != document.resolved_path:
+        raise PathSecurityError(
+            "Document resolved_path does not match verified path under raw_root"
+        )
+
+    digest, bytes_read, _, payload = _stream_fd_with_consistency_checks(
+        reconstructed,
+        pre_stat=pre_stat,
+        chunk_size=_DEFAULT_HASH_CHUNK_SIZE,
+        max_bytes=validated_max_bytes,
+        capture_bytes=True,
+    )
+
+    if bytes_read != document.file_size_bytes or digest != document.content_hash_sha256:
+        raise DiscoveryError("Document content or size changed since discovery")
+
+    return payload
 
 
 def compute_sha256_streaming(
