@@ -2247,3 +2247,66 @@ class PineconeVectorStore:
             duration_ms=duration_ms,
         )
         return result
+
+    def query_namespace(
+        self,
+        *,
+        vector: Sequence[float],
+        namespace: str,
+        top_k: int,
+        deadline: float | None = None,
+    ) -> Any:
+        """Execute a deadline-bounded dense similarity query on one namespace."""
+        validated_ns = _require_authorized_namespace(namespace, settings=self._settings)
+        if isinstance(top_k, bool) or not isinstance(top_k, int) or top_k <= 0:
+            raise VectorStoreError("top_k must be a positive integer")
+        if len(vector) != self._settings.embedding_dimension:
+            raise VectorStoreError(
+                "Query vector dimension did not match configured embedding dimension"
+            )
+
+        effective_deadline = (
+            deadline
+            if deadline is not None
+            else self._clock() + float(self._settings.vector_store_timeout_seconds)
+        )
+        index_client, _ = self._ensure_ready_index(deadline=effective_deadline)
+        remaining = self._check_deadline(
+            effective_deadline,
+            "Operation deadline exceeded before Pinecone query submission",
+        )
+        call_timeout = min(
+            float(self._settings.vector_store_timeout_seconds),
+            remaining,
+        )
+        try:
+            response = index_client.query(
+                top_k=top_k,
+                vector=[float(v) for v in vector],
+                namespace=validated_ns,
+                include_values=False,
+                include_metadata=True,
+                timeout=call_timeout,
+            )
+        except Exception as exc:
+            cls = _classify_remote_exception(exc)
+            if cls == "auth_rejected":
+                raise VectorStoreAuthError(
+                    "Pinecone rejected credentials during vector query"
+                ) from None
+            if (
+                isinstance(exc, TimeoutError)
+                or type(exc).__name__ == "PineconeTimeoutError"
+            ):
+                raise VectorStoreError(
+                    f"Pinecone vector query timed out for namespace {validated_ns!r}"
+                ) from None
+            raise VectorStoreError(
+                f"Pinecone vector query failed for namespace {validated_ns!r}"
+            ) from None
+
+        self._check_deadline(
+            effective_deadline,
+            "Pinecone vector query completed after operation deadline elapsed",
+        )
+        return response

@@ -4,9 +4,9 @@ A production-style technical documentation assistant designed to answer question
 
 ## Current Development Status
 
-**Active Stage:** Phase 2J - Live Document Ingestion CLI & Pinecone Setup
+**Active Stage:** Phase 3A - Query Embedding & Pinecone Retrieval
 
-Implemented through Phase 2J:
+Implemented through Phase 3A:
 - Reproducible Python 3.11.15 environment managed via `uv` (`pyproject.toml` and `uv.lock`), including CPU-only PyTorch routing (`https://download.pytorch.org/whl/cpu`), `sentence-transformers`, `pinecone`, and optional `[ingest]` (`llama-cloud`).
 - Centralized, validated application configuration using Pydantic Settings (`config/settings.py`) covering Phase 1 core settings and Phase 2 ingestion/embedding/Pinecone defaults (`220` payload tokens, `30` nominal overlap, `384` dims, `cosine`, `cost_effective` LlamaParse tier, `2026-11-19` LlamaParse version, `26214400` max document bytes).
 - Structured UTC JSON logging (`src/logging.py`) integrating `structlog` and Python's standard `logging` with `request_id` context isolation and secret/privacy redaction.
@@ -116,6 +116,19 @@ The curated 12-document corpus manifest is tracked at `data/corpus_manifest.json
 5. Ingest all 9 authorized Kubernetes and networking documents:
    ```powershell
    uv run --locked --extra ingest python scripts/ingest_corpus.py --domain kubernetes --domain networking --live
+   ```
+
+## Retrieval Smoke Test (Phase 3A)
+
+`scripts/retrieve_chunks.py` embeds the query locally on CPU (`sentence-transformers/all-MiniLM-L6-v2`, `allow_download=False`) and searches `ns-kubernetes` and `ns-networking` (`per_namespace_top_k=5`, merged to global `top_k=5`).
+
+1. Run an offline query-embedding dry-run (no Pinecone calls):
+   ```powershell
+   uv run --locked --extra ingest python scripts/retrieve_chunks.py --query "How does a Kubernetes NetworkPolicy restrict pod egress traffic?"
+   ```
+2. Run a live retrieval smoke test (requires `PINECONE_API_KEY` in `.env` or environment):
+   ```powershell
+   uv run --locked --extra ingest python scripts/retrieve_chunks.py --query "How does a Kubernetes NetworkPolicy restrict pod egress traffic?" --live
    ```
 
 ## Running Tests & Quality Checks

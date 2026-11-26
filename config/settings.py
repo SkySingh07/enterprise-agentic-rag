@@ -164,6 +164,18 @@ class Settings(BaseSettings):
         max_length=64,
         description="Pinecone namespace for computer networking RFCs/specs.",
     )
+    retrieval_per_namespace_top_k: int = Field(
+        default=5,
+        ge=1,
+        le=50,
+        description="Number of dense candidates fetched per Pinecone namespace.",
+    )
+    retrieval_top_k: int = Field(
+        default=5,
+        ge=1,
+        le=50,
+        description="Global top-k retrieved chunks returned after merging namespaces.",
+    )
     ingestion_parse_timeout_seconds: int = Field(
         default=180,
         ge=10,
@@ -320,6 +332,8 @@ class Settings(BaseSettings):
                 "pinecone domain namespaces (kubernetes, intel, networking) "
                 "must be distinct"
             )
+        if self.retrieval_per_namespace_top_k < self.retrieval_top_k:
+            raise ValueError("retrieval_per_namespace_top_k must be >= retrieval_top_k")
         return self
 
 
