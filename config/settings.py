@@ -176,6 +176,38 @@ class Settings(BaseSettings):
         le=50,
         description="Global top-k retrieved chunks returned after merging namespaces.",
     )
+
+    # Phase 3B baseline context and Portkey LLM gateway configuration
+    llm_provider: str = Field(
+        default="openai",
+        min_length=1,
+        max_length=64,
+        description="Portkey provider slug for OpenAI-compatible chat completions.",
+    )
+    llm_model: str = Field(
+        default="gpt-4o-mini",
+        min_length=1,
+        max_length=128,
+        description="Configured chat completion model identifier.",
+    )
+    llm_temperature: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        description="Sampling temperature for grounded answer generation.",
+    )
+    llm_max_output_tokens: int = Field(
+        default=512,
+        ge=64,
+        le=4096,
+        description="Maximum completion tokens requested from the LLM.",
+    )
+    max_context_chars: int = Field(
+        default=12_000,
+        ge=500,
+        le=50_000,
+        description="Maximum character budget for formatted retrieval context.",
+    )
     ingestion_parse_timeout_seconds: int = Field(
         default=180,
         ge=10,
@@ -226,6 +258,10 @@ class Settings(BaseSettings):
         default=None,
         description="Portkey gateway API key (optional).",
     )
+    portkey_virtual_key: SecretStr | None = Field(
+        default=None,
+        description="Optional Portkey virtual key for vault-backed provider auth.",
+    )
     pinecone_api_key: SecretStr | None = Field(
         default=None,
         description="Pinecone vector database API key (optional).",
@@ -251,6 +287,8 @@ class Settings(BaseSettings):
         "pinecone_namespace_intel",
         "pinecone_namespace_networking",
         "llamaparse_version",
+        "llm_provider",
+        "llm_model",
         mode="before",
     )
     @classmethod
@@ -294,6 +332,7 @@ class Settings(BaseSettings):
     @field_validator(
         "openai_api_key",
         "portkey_api_key",
+        "portkey_virtual_key",
         "pinecone_api_key",
         "llama_cloud_api_key",
         "langchain_api_key",

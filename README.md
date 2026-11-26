@@ -4,9 +4,9 @@ A production-style technical documentation assistant designed to answer question
 
 ## Current Development Status
 
-**Active Stage:** Phase 3A - Query Embedding & Pinecone Retrieval
+**Active Stage:** Phase 3B - Context Construction & Portkey LLM Integration
 
-Implemented through Phase 3A:
+Implemented through Phase 3B:
 - Reproducible Python 3.11.15 environment managed via `uv` (`pyproject.toml` and `uv.lock`), including CPU-only PyTorch routing (`https://download.pytorch.org/whl/cpu`), `sentence-transformers`, `pinecone`, and optional `[ingest]` (`llama-cloud`).
 - Centralized, validated application configuration using Pydantic Settings (`config/settings.py`) covering Phase 1 core settings and Phase 2 ingestion/embedding/Pinecone defaults (`220` payload tokens, `30` nominal overlap, `384` dims, `cosine`, `cost_effective` LlamaParse tier, `2026-11-19` LlamaParse version, `26214400` max document bytes).
 - Structured UTC JSON logging (`src/logging.py`) integrating `structlog` and Python's standard `logging` with `request_id` context isolation and secret/privacy redaction.
@@ -130,6 +130,15 @@ The curated 12-document corpus manifest is tracked at `data/corpus_manifest.json
    ```powershell
    uv run --locked --extra ingest python scripts/retrieve_chunks.py --query "How does a Kubernetes NetworkPolicy restrict pod egress traffic?" --live
    ```
+
+## Baseline Context & Portkey LLM Configuration (Phase 3B)
+
+Phase 3B adds bounded context construction (`src/baseline/context.py`), grounded prompt/citation validation (`src/baseline/generator.py`), and a centralized Portkey gateway client (`src/gateway/client.py`) with `allow_live_api=False` by default, `max_retries=0`, shared deadlines, and logical call-budget tracking.
+
+For live LLM generation (Phase 3C smoke test), configure `.env` with:
+- `PORTKEY_API_KEY` (required for Portkey Gateway)
+- Either `PORTKEY_VIRTUAL_KEY` (vault-managed provider key) **or** `OPENAI_API_KEY` with `LLM_PROVIDER=openai`
+- `LLM_MODEL` (defaults to `gpt-4o-mini`)
 
 ## Running Tests & Quality Checks
 

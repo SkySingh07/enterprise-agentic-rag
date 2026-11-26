@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.11,<3.12"
 dependencies = [
     "pinecone>=10.3.0",
+    "portkey-ai>=2.3.4",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.3",
     "sentence-transformers>=6.3.0",
