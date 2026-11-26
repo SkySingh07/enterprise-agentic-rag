@@ -673,6 +673,71 @@ def test_index_schema_host_namespace_and_metadata_size_limits(
     assert fake_client_huge.index_client.upsert_calls == []
 
 
+def test_index_schema_accepts_reserved_sparse_values_with_dense_values() -> None:
+    """Permit Pinecone 10.3.0 default _sparse_values alongside valid _values field."""
+    from pinecone.models.indexes.schema import (
+        DenseVectorField,
+        SemanticTextField,
+        SparseVectorField,
+    )
+
+    settings = Settings()
+    embedded = _sample_embedded_doc(num_chunks=1)
+
+    valid_desc = _FakeIndexDescription(
+        fields={
+            "_sparse_values": SparseVectorField(description=None),
+            "_values": DenseVectorField(
+                dimension=384, metric="cosine", description=None
+            ),
+        }
+    )
+    fake_client = _FakePineconeClient(desc=valid_desc)
+    res = PineconeVectorStore(settings, client=fake_client).upsert_embedded_document(
+        embedded
+    )
+    assert res.upserted_count == 1
+
+    rejected_descs = [
+        _FakeIndexDescription(
+            fields={
+                "_sparse_values": SparseVectorField(description=None),
+                "d1": DenseVectorField(dimension=384, metric="cosine"),
+            }
+        ),
+        _FakeIndexDescription(
+            fields={
+                "_sparse_values": SparseVectorField(description=None),
+            }
+        ),
+        _FakeIndexDescription(
+            fields={
+                "_sparse_values": SemanticTextField(model="llama-text-embed-v2"),
+                "_values": DenseVectorField(dimension=384, metric="cosine"),
+            }
+        ),
+        _FakeIndexDescription(
+            fields={
+                "_sparse_values": SparseVectorField(description=None),
+                "_values": DenseVectorField(dimension=768, metric="cosine"),
+            }
+        ),
+        _FakeIndexDescription(
+            fields={
+                "_sparse_values": SparseVectorField(description=None),
+                "_values": DenseVectorField(dimension=384, metric="dotproduct"),
+            }
+        ),
+    ]
+    for bad_desc in rejected_descs:
+        bad_client = _FakePineconeClient(desc=bad_desc)
+        with pytest.raises(VectorStoreError):
+            PineconeVectorStore(settings, client=bad_client).upsert_embedded_document(
+                embedded
+            )
+        assert bad_client.index_client.upsert_calls == []
+
+
 def test_request_envelope_size_accounting_and_oversized_single_record() -> None:
     """Verify request envelope size budgeting splits batches and stops oversized."""
     settings = Settings()

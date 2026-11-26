@@ -651,8 +651,9 @@ def _extract_index_dimension_and_metric(
     if isinstance(fields, Mapping):
         if not fields:
             raise VectorStoreError("Pinecone index schema declares no fields")
-        dense_cfgs: list[Any] = []
-        for field_obj in fields.values():
+        dense_cfgs: list[tuple[str, Any]] = []
+        has_reserved_sparse = False
+        for field_name, field_obj in fields.items():
             f_type = (
                 field_obj.get("type")
                 if isinstance(field_obj, Mapping)
@@ -660,11 +661,16 @@ def _extract_index_dimension_and_metric(
             )
             cls_name = type(field_obj).__name__
             if cls_name == "DenseVectorField" or f_type == "dense_vector":
-                dense_cfgs.append(field_obj)
-            elif cls_name in ("SparseVectorField", "SemanticTextField") or f_type in (
-                "sparse_vector",
-                "semantic_text",
-            ):
+                dense_cfgs.append((field_name, field_obj))
+            elif cls_name == "SparseVectorField" or f_type == "sparse_vector":
+                if field_name == "_sparse_values":
+                    has_reserved_sparse = True
+                else:
+                    raise VectorStoreError(
+                        "Pinecone index schema contains unsupported "
+                        "sparse/semantic field"
+                    )
+            elif cls_name == "SemanticTextField" or f_type == "semantic_text":
                 raise VectorStoreError(
                     "Pinecone index schema contains unsupported sparse/semantic field"
                 )
@@ -682,7 +688,11 @@ def _extract_index_dimension_and_metric(
             raise VectorStoreError(
                 "Pinecone index schema must define exactly one dense vector field"
             )
-        dense = dense_cfgs[0]
+        dense_name, dense = dense_cfgs[0]
+        if has_reserved_sparse and dense_name != "_values":
+            raise VectorStoreError(
+                "Pinecone index schema contains unsupported sparse/semantic field"
+            )
         dim = (
             dense.get("dimension")
             if isinstance(dense, Mapping)
