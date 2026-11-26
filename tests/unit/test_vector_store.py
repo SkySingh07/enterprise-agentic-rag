@@ -20,12 +20,14 @@ from pydantic import ValidationError
 
 from config.settings import Settings
 from src.ingestion.models import (
+    AbsenceVerificationResult,
     ChunkingConfigSnapshot,
     DeleteResult,
     DocumentChunk,
     EmbeddedChunk,
     EmbeddedDocument,
     EmbeddingConfigSnapshot,
+    IdPresenceVerificationResult,
     ManifestEntry,
     ParsingConfigSnapshot,
     UpsertResult,
@@ -1473,3 +1475,121 @@ def test_format_vector_id_model_compatibility_and_host_revalidation() -> None:
             namespace="ns-kubernetes",
             revalidate_index=True,
         )
+
+
+def test_prepared_upsert_id_presence_and_absence_verification() -> None:
+    """Test prepared-record upsert, ID-presence checks, and bounded absence polls."""
+    settings = Settings(ingestion_verification_max_polls=3)
+    doc = _sample_embedded_doc(num_chunks=3)
+    prep = prepare_vector_records(doc, settings=settings, batch_size=2)
+    ids = [r.vector_id for r in prep.records]
+
+    fake_idx = _FakeIndexClient()
+    fake_pc = _FakePineconeClient(index_client=fake_idx)
+    sleeps: list[float] = []
+    store = PineconeVectorStore(
+        settings, client=fake_pc, sleep_fn=lambda s: sleeps.append(s)
+    )
+
+    up_res = store.upsert_prepared_vectors(prep)
+    assert isinstance(up_res, UpsertResult)
+    assert up_res.upserted_count == 3
+    assert up_res.vector_ids == tuple(ids)
+    assert len(fake_idx.upsert_calls) == 2
+
+    # Incompatible PreparedDocumentVectors index_name rejected cleanly.
+    bad_cfg = prep.config_snapshot.model_copy(update={"index_name": "other-index"})
+    bad_prep = type(prep)(
+        document_id=prep.document_id,
+        content_hash_sha256=prep.content_hash_sha256,
+        ingestion_fingerprint=prep.ingestion_fingerprint,
+        namespace=prep.namespace,
+        records=prep.records,
+        config_snapshot=bad_cfg,
+    )
+    with pytest.raises(VectorStoreError, match="index_name"):
+        store.upsert_prepared_vectors(bad_prep)
+
+    # verify_ids_present succeeds when all IDs exist, checks namespace & vec.id.
+    id_res = store.verify_ids_present(
+        ids, namespace="ns-kubernetes", document_id=doc.document_id
+    )
+    assert isinstance(id_res, IdPresenceVerificationResult)
+    assert id_res.verification_mode == "id_presence_only"
+    assert id_res.all_present is True
+    assert id_res.present_ids == tuple(ids)
+
+    # Delete one vector externally -> verify_ids_present fails with missing_ids.
+    fake_idx.stored["ns-kubernetes"].pop(ids[1])
+    with pytest.raises(VectorStoreVerificationError) as miss_id_exc:
+        store.verify_ids_present(
+            ids,
+            namespace="ns-kubernetes",
+            max_polls=2,
+            poll_interval_seconds=0.1,
+        )
+    assert miss_id_exc.value.missing_ids == (ids[1],)
+    assert sleeps == [0.1]
+
+    # Unexpected foreign vector ID in fetch response rejected immediately.
+    sleeps.clear()
+    fake_idx.fetch_hook = lambda _c, _ids, ns, _t: _FakeFetchResponse(
+        vectors={
+            "unexpected-foreign-id": _FakeFetchedVector(
+                "unexpected-foreign-id", [1.0] + [0.0] * 383, {}
+            )
+        },
+        namespace=ns,
+    )
+    with pytest.raises(VectorStoreVerificationError, match="unexpected"):
+        store.verify_ids_present(ids, namespace="ns-kubernetes", max_polls=3)
+    assert sleeps == []
+
+    # Bounded EC absence check: poll 1 sees remaining record, poll 2 sees empty.
+    fake_idx.fetch_hook = None
+    poll_count = 0
+
+    def _ec_absent(
+        _call_n: int, q_ids: Sequence[str], ns: str, _t: float | None
+    ) -> _FakeFetchResponse:
+        nonlocal poll_count
+        poll_count += 1
+        if poll_count == 1:
+            return _FakeFetchResponse(
+                vectors={
+                    q_ids[0]: _FakeFetchedVector(q_ids[0], [1.0] + [0.0] * 383, {})
+                },
+                namespace=ns,
+            )
+        return _FakeFetchResponse(vectors={}, namespace=ns)
+
+    fake_idx.fetch_hook = _ec_absent
+    abs_res = store.verify_vectors_absent(
+        ids,
+        namespace="ns-kubernetes",
+        document_id=doc.document_id,
+        max_polls=3,
+        poll_interval_seconds=0.25,
+    )
+    assert isinstance(abs_res, AbsenceVerificationResult)
+    assert abs_res.verification_mode == "fetch_absence_only"
+    assert abs_res.all_absent is True
+    assert abs_res.absent_ids == tuple(ids)
+    assert abs_res.polls_used == 2
+    assert sleeps == [0.25]
+
+    # Exhausted absence verification raises with remaining IDs in mismatched_ids.
+    sleeps.clear()
+    fake_idx.fetch_hook = lambda _c, q_ids, ns, _t: _FakeFetchResponse(
+        vectors={q_ids[-1]: _FakeFetchedVector(q_ids[-1], [1.0] + [0.0] * 383, {})},
+        namespace=ns,
+    )
+    with pytest.raises(VectorStoreVerificationError) as abs_exc:
+        store.verify_vectors_absent(
+            ids,
+            namespace="ns-kubernetes",
+            max_polls=2,
+            poll_interval_seconds=0.1,
+        )
+    assert abs_exc.value.mismatched_ids == (ids[-1],)
+    assert sleeps == [0.1]

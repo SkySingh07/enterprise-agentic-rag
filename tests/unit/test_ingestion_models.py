@@ -9,10 +9,16 @@ from pydantic import ValidationError
 
 import src.ingestion as ingestion_pkg
 from src.ingestion.models import (
+    AbsenceVerificationResult,
     CorpusManifest,
     DiscoveredDocument,
     DiscoveryResult,
+    IdPresenceVerificationResult,
+    IngestionRegistryEntry,
+    IngestionRegistryState,
     ManifestEntry,
+    RegistryNamespaceMap,
+    RegistryTargetScope,
 )
 
 
@@ -270,6 +276,9 @@ def test_duplicate_ids_and_case_insensitive_duplicate_paths_rejected() -> None:
 def test_ingestion_package_public_exports() -> None:
     """src.ingestion exposes expected public Phase 2C, 2D, and 2E interfaces."""
     expected = {
+        "TargetScopeMismatchError",
+        "VectorStoreHostMismatchError",
+        "GlobalConfigurationError",
         "MINILM_MAX_SEQUENCE_LENGTH",
         "MINILM_MODEL_NAME",
         "ChunkedDocument",
@@ -343,6 +352,39 @@ def test_ingestion_package_public_exports() -> None:
         "prepare_vector_records",
         "read_verified_document_bytes",
         "resolve_namespace_for_domain",
+        "DEFAULT_MAX_RECOVERY_ATTEMPTS",
+        "DEFAULT_REGISTRY_DIR",
+        "LOCK_SCHEMA_VERSION",
+        "REGISTRY_SCHEMA_VERSION",
+        "STAGING_SCHEMA_VERSION",
+        "AbsenceVerificationResult",
+        "CorpusIngestionResult",
+        "CorpusRecoveryResult",
+        "DocumentIngestionOutcomeStatus",
+        "DocumentIngestionResult",
+        "IdPresenceVerificationResult",
+        "IngestionLifecycleState",
+        "IngestionLockError",
+        "IngestionLockHandle",
+        "IngestionLockMetadata",
+        "IngestionPipeline",
+        "IngestionPipelineError",
+        "IngestionRecoveryError",
+        "IngestionRegistry",
+        "IngestionRegistryEntry",
+        "IngestionRegistryState",
+        "InvalidStateTransitionError",
+        "RegistryCorruptionError",
+        "RegistryError",
+        "RegistryNamespaceMap",
+        "RegistryPersistenceError",
+        "RegistryStatusReport",
+        "RegistryTargetScope",
+        "StagedPreparedVectors",
+        "build_target_scope",
+        "compute_preprocessing_config_digest",
+        "validate_state_transition",
+        "validate_target_scope_compatibility",
     }
     assert set(ingestion_pkg.__all__) == expected
     for name in expected:
@@ -447,3 +489,101 @@ def test_discovery_result_requires_v1_schema_and_absolute_raw_root(
             raw_root=Path("relative/raw"),
             documents=(),
         )
+
+
+def test_phase2h_registry_and_verification_contracts_and_exports() -> None:
+    """Validate deep immutability, state invariants, and package exports."""
+    assert hasattr(ingestion_pkg, "IngestionPipeline")
+    assert hasattr(ingestion_pkg, "IngestionRegistry")
+    assert hasattr(ingestion_pkg, "compute_preprocessing_config_digest")
+
+    scope = RegistryTargetScope(
+        index_name="enterprise-agentic-rag",
+        index_host="https://enterprise-agentic-rag-abc.svc.pinecone.io",
+        namespaces=RegistryNamespaceMap(
+            kubernetes="ns-kubernetes",
+            intel="ns-intel",
+            networking="ns-networking",
+        ),
+        embedding_model_name="sentence-transformers/all-MiniLM-L6-v2",
+        embedding_model_revision="1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+        revision_verified=True,
+    )
+    fp = "a" * 64
+    vid = f"k8s-doc__{fp}__00000"
+    entry = IngestionRegistryEntry(
+        document_id="k8s-doc",
+        domain="kubernetes",
+        namespace="ns-kubernetes",
+        state="COMPLETED",
+        active_source_hash_sha256="b" * 64,
+        active_pre_config_digest="c" * 64,
+        active_ingestion_fingerprint=fp,
+        active_vector_ids=(vid,),
+    )
+    state = IngestionRegistryState(
+        target_scope=scope,
+        entries={"k8s-doc": entry},
+    )
+    with pytest.raises(TypeError):
+        state.entries["other"] = entry  # type: ignore[index]
+
+    # Disallow cross-document ownership leakage inside retirement or recovery IDs.
+    with pytest.raises(ValidationError):
+        IngestionRegistryEntry(
+            document_id="k8s-doc",
+            domain="kubernetes",
+            namespace="ns-kubernetes",
+            state="VERIFIED_PENDING_RETIRE",
+            active_source_hash_sha256="b" * 64,
+            active_pre_config_digest="c" * 64,
+            active_ingestion_fingerprint=fp,
+            active_vector_ids=(vid,),
+            pending_staging_filename=f"k8s-doc__{fp}.staging.json",
+            pending_staging_sha256="d" * 64,
+            previous_vector_ids_pending_retire=(f"other-doc__{'e' * 64}__00000",),
+        )
+
+    # Disallow overlapping active and retire IDs.
+    with pytest.raises(ValidationError, match="disjoint"):
+        IngestionRegistryEntry(
+            document_id="k8s-doc",
+            domain="kubernetes",
+            namespace="ns-kubernetes",
+            state="VERIFIED_PENDING_RETIRE",
+            active_source_hash_sha256="b" * 64,
+            active_pre_config_digest="c" * 64,
+            active_ingestion_fingerprint=fp,
+            active_vector_ids=(vid,),
+            pending_staging_filename=f"k8s-doc__{fp}.staging.json",
+            pending_staging_sha256="d" * 64,
+            previous_vector_ids_pending_retire=(vid,),
+        )
+
+    id_ver = IdPresenceVerificationResult(
+        document_id="k8s-doc",
+        index_name="enterprise-agentic-rag",
+        index_host="https://enterprise-agentic-rag-abc.svc.pinecone.io",
+        namespace="ns-kubernetes",
+        checked_ids=(vid,),
+        present_ids=(vid,),
+        missing_ids=(),
+        polls_used=1,
+        all_present=True,
+        duration_ms=2.0,
+    )
+    assert id_ver.verification_mode == "id_presence_only"
+
+    abs_ver = AbsenceVerificationResult(
+        document_id="k8s-doc",
+        index_name="enterprise-agentic-rag",
+        index_host="https://enterprise-agentic-rag-abc.svc.pinecone.io",
+        namespace="ns-kubernetes",
+        checked_ids=(vid,),
+        absent_ids=(vid,),
+        remaining_ids=(),
+        polls_used=2,
+        all_absent=True,
+        duration_ms=5.0,
+    )
+    assert abs_ver.verification_mode == "fetch_absence_only"

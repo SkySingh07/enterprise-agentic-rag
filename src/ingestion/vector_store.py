@@ -48,9 +48,11 @@ from src.ingestion.models import (
     _SHA256_HEX_PATTERN,
     _VECTOR_ID_MAX_LEN,
     _VECTOR_NORM_TOLERANCE,
+    AbsenceVerificationResult,
     DeleteResult,
     Domain,
     EmbeddedDocument,
+    IdPresenceVerificationResult,
     UpsertResult,
     VectorFailureClassification,
     VectorOperationRecoveryDetail,
@@ -59,6 +61,7 @@ from src.ingestion.models import (
     VectorStoreAuthError,
     VectorStoreConfigSnapshot,
     VectorStoreError,
+    VectorStoreHostMismatchError,
     VectorStorePartialWriteError,
     VectorStoreVerificationError,
     VerificationResult,
@@ -1045,7 +1048,7 @@ class PineconeVectorStore:
 
         host = _validate_index_description(desc, settings=self._settings)
         if self._verified_host is not None and host != self._verified_host:
-            raise VectorStoreError(
+            raise VectorStoreHostMismatchError(
                 "Pinecone target index resolved host changed unexpectedly during "
                 "revalidation"
             )
@@ -1091,28 +1094,89 @@ class PineconeVectorStore:
         )
         return resolved_host
 
-    def upsert_embedded_document(
-        self,
-        embedded: EmbeddedDocument,
-        *,
-        batch_size: int = DEFAULT_UPSERT_BATCH_SIZE,
-        timeout_seconds: float | None = None,
-    ) -> UpsertResult:
-        """Prepare, validate, and upsert an EmbeddedDocument in sequential batches."""
-        start_time = self._clock()
-        budget = (
-            float(self._settings.vector_store_timeout_seconds)
-            if timeout_seconds is None
-            else _validate_positive_timeout(timeout_seconds)
-        )
-        deadline = start_time + budget
+    def _validate_prepared_for_upsert(
+        self, prepared: PreparedDocumentVectors
+    ) -> PreparedDocumentVectors:
+        """Revalidate staged/prepared vector records and target compatibility."""
+        if not isinstance(prepared, PreparedDocumentVectors):
+            raise TypeError("prepared must be a PreparedDocumentVectors instance")
+        if self._settings.pinecone_metric != _PINECONE_METRIC:
+            raise VectorStoreError("Configured Pinecone metric must be cosine")
+        if self._settings.embedding_dimension != _PINECONE_MAX_DIMENSION:
+            raise VectorStoreError("Configured embedding_dimension must be 384")
+        cfg = prepared.config_snapshot
+        if not isinstance(cfg, VectorStoreConfigSnapshot):
+            raise TypeError(
+                "prepared.config_snapshot must be VectorStoreConfigSnapshot"
+            )
+        if cfg.index_name != self._settings.pinecone_index_name:
+            raise VectorStoreError(
+                "PreparedDocumentVectors index_name disagrees with configured "
+                "pinecone_index_name"
+            )
+        ns = _require_authorized_namespace(prepared.namespace, settings=self._settings)
+        if cfg.namespace != ns:
+            raise VectorStoreError(
+                "PreparedDocumentVectors namespace disagrees with config_snapshot"
+            )
+        if cfg.dimension != _PINECONE_MAX_DIMENSION or cfg.metric != _PINECONE_METRIC:
+            raise VectorStoreError(
+                "PreparedDocumentVectors target schema is incompatible with 384d cosine"
+            )
+        if not prepared.records:
+            raise VectorStoreError(
+                "PreparedDocumentVectors must contain at least 1 record"
+            )
 
-        prepared = prepare_vector_records(
-            embedded,
-            settings=self._settings,
-            batch_size=batch_size,
-            timeout_seconds=budget,
+        validated_records: list[VectorRecord] = []
+        seen_ids: set[str] = set()
+        for expected_idx, rec in enumerate(prepared.records):
+            vrec = (
+                rec
+                if isinstance(rec, VectorRecord)
+                else VectorRecord.model_validate(rec)
+            )
+            if vrec.vector_id in seen_ids:
+                raise VectorStoreError("Duplicate vector_id in PreparedDocumentVectors")
+            seen_ids.add(vrec.vector_id)
+            meta = vrec.metadata
+            if meta["document_id"] != prepared.document_id:
+                raise VectorStoreError("Prepared record document_id mismatch")
+            if meta["content_hash_sha256"] != prepared.content_hash_sha256:
+                raise VectorStoreError("Prepared record content_hash_sha256 mismatch")
+            if meta["ingestion_fingerprint"] != prepared.ingestion_fingerprint:
+                raise VectorStoreError("Prepared record ingestion_fingerprint mismatch")
+            if meta["chunk_index"] != expected_idx:
+                raise VectorStoreError(
+                    "Prepared records must have sequential chunk_index values"
+                )
+            if meta["embedding_model_name"] != self._settings.embedding_model_name:
+                raise VectorStoreError(
+                    "Prepared record embedding_model_name disagrees with Settings"
+                )
+            single_size = estimate_upsert_request_bytes([vrec], namespace=ns)
+            if single_size > cfg.max_request_bytes:
+                raise VectorStoreError(
+                    "Prepared vector record exceeds configured max_request_bytes"
+                )
+            validated_records.append(vrec)
+
+        return PreparedDocumentVectors(
+            document_id=prepared.document_id,
+            content_hash_sha256=prepared.content_hash_sha256,
+            ingestion_fingerprint=prepared.ingestion_fingerprint,
+            namespace=ns,
+            records=tuple(validated_records),
+            config_snapshot=cfg,
         )
+
+    def _upsert_prepared_internal(
+        self,
+        prepared: PreparedDocumentVectors,
+        *,
+        start_time: float,
+        deadline: float,
+    ) -> UpsertResult:
         all_ids = [rec.vector_id for rec in prepared.records]
         batches = _split_upsert_batches(
             prepared.records,
@@ -1349,6 +1413,131 @@ class PineconeVectorStore:
         )
         return result
 
+    def upsert_prepared_vectors(
+        self,
+        prepared: PreparedDocumentVectors,
+        *,
+        timeout_seconds: float | None = None,
+    ) -> UpsertResult:
+        """Revalidate and upsert exact staged/prepared ``PreparedDocumentVectors``."""
+        start_time = self._clock()
+        validated = self._validate_prepared_for_upsert(prepared)
+        budget = (
+            float(validated.config_snapshot.timeout_seconds)
+            if timeout_seconds is None
+            else _validate_positive_timeout(timeout_seconds)
+        )
+        deadline = start_time + budget
+        return self._upsert_prepared_internal(
+            validated, start_time=start_time, deadline=deadline
+        )
+
+    def upsert_embedded_document(
+        self,
+        embedded: EmbeddedDocument,
+        *,
+        batch_size: int = DEFAULT_UPSERT_BATCH_SIZE,
+        timeout_seconds: float | None = None,
+    ) -> UpsertResult:
+        """Prepare, validate, and upsert an EmbeddedDocument in sequential batches."""
+        start_time = self._clock()
+        budget = (
+            float(self._settings.vector_store_timeout_seconds)
+            if timeout_seconds is None
+            else _validate_positive_timeout(timeout_seconds)
+        )
+        deadline = start_time + budget
+
+        prepared = prepare_vector_records(
+            embedded,
+            settings=self._settings,
+            batch_size=batch_size,
+            timeout_seconds=budget,
+        )
+        return self._upsert_prepared_internal(
+            prepared, start_time=start_time, deadline=deadline
+        )
+
+    def _fetch_batches_once(
+        self,
+        *,
+        index_client: VectorStoreIndexClient,
+        fetch_batches: Sequence[tuple[str, ...]],
+        validated_ns: str,
+        expected_ids: tuple[str, ...],
+        deadline: float,
+        last_missing: tuple[str, ...],
+    ) -> dict[str, Any]:
+        """Execute one deadline-bounded fetch pass across URI-split batches."""
+        fetched_vectors: dict[str, Any] = {}
+        for batch_ids in fetch_batches:
+            batch_expected_set = set(batch_ids)
+            rem_batch = deadline - self._clock()
+            if rem_batch <= 0.0:
+                raise VectorStoreVerificationError(
+                    "Pinecone fetch verification exceeded deadline mid-poll",
+                    missing_ids=last_missing,
+                )
+            call_timeout = min(
+                float(self._settings.vector_store_timeout_seconds), rem_batch
+            )
+            try:
+                resp = index_client.fetch(
+                    ids=list(batch_ids),
+                    namespace=validated_ns,
+                    timeout=call_timeout,
+                )
+            except Exception as exc:
+                cls = _classify_remote_exception(exc)
+                if cls == "auth_rejected":
+                    raise VectorStoreAuthError(
+                        "Pinecone rejected credentials during vector fetch"
+                    ) from None
+                raise VectorStoreVerificationError(
+                    "Pinecone fetch verification request failed",
+                    missing_ids=last_missing,
+                ) from None
+
+            if self._clock() > deadline:
+                raise VectorStoreVerificationError(
+                    "Pinecone fetch response returned after operation deadline",
+                    missing_ids=last_missing,
+                )
+
+            try:
+                resp_ns = getattr(resp, "namespace", None)
+                vectors_map = getattr(resp, "vectors", None)
+            except Exception:
+                raise VectorStoreVerificationError(
+                    "Pinecone fetch verification failed processing response envelope",
+                    missing_ids=last_missing,
+                ) from None
+
+            if not isinstance(resp_ns, str) or resp_ns != validated_ns:
+                raise VectorStoreVerificationError(
+                    "Pinecone fetch response returned missing or mismatched namespace",
+                    missing_ids=expected_ids,
+                )
+
+            if not isinstance(vectors_map, Mapping):
+                raise VectorStoreVerificationError(
+                    "Pinecone fetch response returned malformed vectors container",
+                    missing_ids=expected_ids,
+                )
+            for key, vec_obj in vectors_map.items():
+                if (
+                    not isinstance(key, str)
+                    or key not in batch_expected_set
+                    or key in fetched_vectors
+                ):
+                    raise VectorStoreVerificationError(
+                        "Pinecone fetch response contained unexpected or "
+                        "out-of-batch vector ID",
+                        missing_ids=last_missing,
+                    )
+                fetched_vectors[key] = vec_obj
+        return fetched_vectors
+
     def verify_vectors_present(
         self,
         expected_records: Sequence[VectorRecord],
@@ -1423,76 +1612,14 @@ class PineconeVectorStore:
                 )
 
             polls_used = poll_idx
-            fetched_vectors: dict[str, Any] = {}
-
-            for batch_ids in fetch_batches:
-                batch_expected_set = set(batch_ids)
-                rem_batch = deadline - self._clock()
-                if rem_batch <= 0.0:
-                    raise VectorStoreVerificationError(
-                        "Pinecone fetch verification exceeded deadline mid-poll",
-                        missing_ids=last_missing,
-                    )
-                call_timeout = min(
-                    float(self._settings.vector_store_timeout_seconds), rem_batch
-                )
-                try:
-                    resp = index_client.fetch(
-                        ids=list(batch_ids),
-                        namespace=validated_ns,
-                        timeout=call_timeout,
-                    )
-                except Exception as exc:
-                    cls = _classify_remote_exception(exc)
-                    if cls == "auth_rejected":
-                        raise VectorStoreAuthError(
-                            "Pinecone rejected credentials during vector fetch"
-                        ) from None
-                    raise VectorStoreVerificationError(
-                        "Pinecone fetch verification request failed",
-                        missing_ids=last_missing,
-                    ) from None
-
-                if self._clock() > deadline:
-                    raise VectorStoreVerificationError(
-                        "Pinecone fetch response returned after operation deadline",
-                        missing_ids=last_missing,
-                    )
-
-                try:
-                    resp_ns = getattr(resp, "namespace", None)
-                    vectors_map = getattr(resp, "vectors", None)
-                except Exception:
-                    raise VectorStoreVerificationError(
-                        "Pinecone fetch verification failed processing response "
-                        "envelope",
-                        missing_ids=last_missing,
-                    ) from None
-
-                if not isinstance(resp_ns, str) or resp_ns != validated_ns:
-                    raise VectorStoreVerificationError(
-                        "Pinecone fetch response returned missing or mismatched "
-                        "namespace",
-                        missing_ids=expected_ids,
-                    )
-
-                if not isinstance(vectors_map, Mapping):
-                    raise VectorStoreVerificationError(
-                        "Pinecone fetch response returned malformed vectors container",
-                        missing_ids=expected_ids,
-                    )
-                for key, vec_obj in vectors_map.items():
-                    if (
-                        not isinstance(key, str)
-                        or key not in batch_expected_set
-                        or key in fetched_vectors
-                    ):
-                        raise VectorStoreVerificationError(
-                            "Pinecone fetch response contained unexpected or "
-                            "out-of-batch vector ID",
-                            missing_ids=last_missing,
-                        )
-                    fetched_vectors[key] = vec_obj
+            fetched_vectors = self._fetch_batches_once(
+                index_client=index_client,
+                fetch_batches=fetch_batches,
+                validated_ns=validated_ns,
+                expected_ids=expected_ids,
+                deadline=deadline,
+                last_missing=last_missing,
+            )
 
             verified_now: list[str] = []
             missing_now: list[str] = []
@@ -1591,6 +1718,315 @@ class PineconeVectorStore:
         raise VectorStoreVerificationError(
             "Pinecone fetch verification exhausted maximum polls with missing records",
             missing_ids=last_missing,
+        )
+
+    def verify_ids_present(
+        self,
+        vector_ids: Sequence[str],
+        *,
+        namespace: str,
+        document_id: str | None = None,
+        max_polls: int | None = None,
+        poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
+        timeout_seconds: float | None = None,
+    ) -> IdPresenceVerificationResult:
+        """Poll fetch-by-ID checking only remote ID existence (no metadata/float check).
+
+        Callers must not treat ``IdPresenceVerificationResult`` as strict full
+        content/vector verification.
+        """
+        start_time = self._clock()
+        expected_ids = _validate_unique_vector_id_tuple(
+            vector_ids, field_name="vector_ids"
+        )
+        if not expected_ids:
+            raise ValueError("vector_ids must be non-empty for verify_ids_present")
+        validated_ns = _require_authorized_namespace(namespace, settings=self._settings)
+        effective_polls = (
+            self._settings.ingestion_verification_max_polls
+            if max_polls is None
+            else _validate_strict_max_polls(max_polls)
+        )
+        interval = _validate_non_negative_interval(
+            poll_interval_seconds, field_name="poll_interval_seconds"
+        )
+        budget = (
+            float(self._settings.vector_store_timeout_seconds)
+            if timeout_seconds is None
+            else _validate_positive_timeout(timeout_seconds)
+        )
+        deadline = start_time + budget
+        fetch_batches = _split_fetch_batches(expected_ids, namespace=validated_ns)
+
+        if self._clock() > deadline:
+            raise VectorStoreVerificationError(
+                "Pinecone ID-presence check exceeded operation deadline before start",
+                missing_ids=expected_ids,
+            )
+        index_client, resolved_host = self._ensure_ready_index(deadline=deadline)
+        if self._clock() > deadline:
+            raise VectorStoreVerificationError(
+                "Pinecone ID-presence check exceeded deadline after index validation",
+                missing_ids=expected_ids,
+            )
+
+        polls_used = 0
+        last_missing: tuple[str, ...] = expected_ids
+
+        for poll_idx in range(1, effective_polls + 1):
+            if (deadline - self._clock()) <= 0.0:
+                raise VectorStoreVerificationError(
+                    "Pinecone ID-presence check exceeded operation deadline",
+                    missing_ids=last_missing,
+                )
+            polls_used = poll_idx
+            fetched_vectors = self._fetch_batches_once(
+                index_client=index_client,
+                fetch_batches=fetch_batches,
+                validated_ns=validated_ns,
+                expected_ids=expected_ids,
+                deadline=deadline,
+                last_missing=last_missing,
+            )
+
+            present_now: list[str] = []
+            missing_now: list[str] = []
+            mismatched_now: list[str] = []
+            try:
+                for vid in expected_ids:
+                    vec_obj = fetched_vectors.get(vid)
+                    if vec_obj is None:
+                        missing_now.append(vid)
+                        continue
+                    returned_id = getattr(vec_obj, "id", None)
+                    if not isinstance(returned_id, str) or returned_id != vid:
+                        mismatched_now.append(vid)
+                    else:
+                        present_now.append(vid)
+            except Exception:
+                raise VectorStoreVerificationError(
+                    "Pinecone ID-presence check failed inspecting fetched records",
+                    missing_ids=last_missing,
+                ) from None
+
+            if mismatched_now:
+                raise VectorStoreVerificationError(
+                    "Pinecone ID-presence check detected returned vector.id mismatch",
+                    missing_ids=tuple(missing_now),
+                    mismatched_ids=tuple(mismatched_now),
+                )
+
+            last_missing = tuple(missing_now)
+            if not missing_now:
+                try:
+                    end_time = self._clock()
+                except Exception:
+                    raise VectorStoreVerificationError(
+                        "Internal error evaluating clock after ID-presence check",
+                        missing_ids=(),
+                    ) from None
+                if end_time > deadline:
+                    raise VectorStoreVerificationError(
+                        "Pinecone ID-presence check exceeded deadline before "
+                        "completion",
+                        missing_ids=(),
+                    )
+                try:
+                    duration_ms = round(max(0.0, end_time - start_time) * 1000.0, 2)
+                    result = IdPresenceVerificationResult(
+                        document_id=document_id,
+                        index_name=self._settings.pinecone_index_name,
+                        index_host=resolved_host,
+                        namespace=validated_ns,
+                        checked_ids=expected_ids,
+                        present_ids=tuple(present_now),
+                        missing_ids=(),
+                        polls_used=polls_used,
+                        all_present=True,
+                        duration_ms=duration_ms,
+                    )
+                except Exception:
+                    raise VectorStoreVerificationError(
+                        "Failed constructing IdPresenceVerificationResult",
+                        missing_ids=(),
+                    ) from None
+                logger.info(
+                    "vectors_id_presence_verified",
+                    document_id=document_id,
+                    namespace=validated_ns,
+                    checked_count=len(expected_ids),
+                    polls_used=polls_used,
+                    duration_ms=duration_ms,
+                )
+                return result
+
+            if poll_idx < effective_polls and interval > 0.0:
+                rem_after_poll = deadline - self._clock()
+                if rem_after_poll <= 0.0:
+                    raise VectorStoreVerificationError(
+                        "Pinecone ID-presence check exhausted deadline before retry",
+                        missing_ids=last_missing,
+                    )
+                self._sleep_fn(min(interval, rem_after_poll))
+
+        raise VectorStoreVerificationError(
+            "Pinecone ID-presence check exhausted maximum polls with missing IDs",
+            missing_ids=last_missing,
+        )
+
+    def verify_vectors_absent(
+        self,
+        vector_ids: Sequence[str],
+        *,
+        namespace: str,
+        document_id: str | None = None,
+        max_polls: int | None = None,
+        poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
+        timeout_seconds: float | None = None,
+    ) -> AbsenceVerificationResult:
+        """Poll fetch-by-ID confirming retired IDs are absent from fetch reads.
+
+        Note: Confirmed fetch absence does not guarantee immediate query-index
+        compaction or query-time invisibility on Pinecone Serverless.
+        """
+        start_time = self._clock()
+        checked_ids = _validate_unique_vector_id_tuple(
+            vector_ids, field_name="vector_ids"
+        )
+        if not checked_ids:
+            raise ValueError("vector_ids must be non-empty for verify_vectors_absent")
+        validated_ns = _require_authorized_namespace(namespace, settings=self._settings)
+        effective_polls = (
+            self._settings.ingestion_verification_max_polls
+            if max_polls is None
+            else _validate_strict_max_polls(max_polls)
+        )
+        interval = _validate_non_negative_interval(
+            poll_interval_seconds, field_name="poll_interval_seconds"
+        )
+        budget = (
+            float(self._settings.vector_store_timeout_seconds)
+            if timeout_seconds is None
+            else _validate_positive_timeout(timeout_seconds)
+        )
+        deadline = start_time + budget
+        fetch_batches = _split_fetch_batches(checked_ids, namespace=validated_ns)
+
+        if self._clock() > deadline:
+            raise VectorStoreVerificationError(
+                "Pinecone absence verification exceeded operation deadline before "
+                "start",
+                mismatched_ids=checked_ids,
+            )
+        index_client, resolved_host = self._ensure_ready_index(deadline=deadline)
+        if self._clock() > deadline:
+            raise VectorStoreVerificationError(
+                "Pinecone absence verification exceeded deadline after index "
+                "validation",
+                mismatched_ids=checked_ids,
+            )
+
+        polls_used = 0
+        last_remaining: tuple[str, ...] = checked_ids
+
+        for poll_idx in range(1, effective_polls + 1):
+            if (deadline - self._clock()) <= 0.0:
+                raise VectorStoreVerificationError(
+                    "Pinecone absence verification exceeded operation deadline",
+                    mismatched_ids=last_remaining,
+                )
+            polls_used = poll_idx
+            fetched_vectors = self._fetch_batches_once(
+                index_client=index_client,
+                fetch_batches=fetch_batches,
+                validated_ns=validated_ns,
+                expected_ids=checked_ids,
+                deadline=deadline,
+                last_missing=(),
+            )
+
+            remaining_now: list[str] = []
+            bad_id_now: list[str] = []
+            try:
+                for vid in checked_ids:
+                    vec_obj = fetched_vectors.get(vid)
+                    if vec_obj is None:
+                        continue
+                    returned_id = getattr(vec_obj, "id", None)
+                    if not isinstance(returned_id, str) or returned_id != vid:
+                        bad_id_now.append(vid)
+                    else:
+                        remaining_now.append(vid)
+            except Exception:
+                raise VectorStoreVerificationError(
+                    "Pinecone absence verification failed inspecting fetched records",
+                    mismatched_ids=last_remaining,
+                ) from None
+
+            if bad_id_now:
+                raise VectorStoreVerificationError(
+                    "Pinecone absence verification detected returned vector.id "
+                    "mismatch",
+                    mismatched_ids=tuple(bad_id_now),
+                )
+
+            last_remaining = tuple(remaining_now)
+            if not remaining_now:
+                try:
+                    end_time = self._clock()
+                except Exception:
+                    raise VectorStoreVerificationError(
+                        "Internal error evaluating clock after absence verification",
+                        mismatched_ids=(),
+                    ) from None
+                if end_time > deadline:
+                    raise VectorStoreVerificationError(
+                        "Pinecone absence verification exceeded deadline before "
+                        "completion",
+                        mismatched_ids=(),
+                    )
+                try:
+                    duration_ms = round(max(0.0, end_time - start_time) * 1000.0, 2)
+                    result = AbsenceVerificationResult(
+                        document_id=document_id,
+                        index_name=self._settings.pinecone_index_name,
+                        index_host=resolved_host,
+                        namespace=validated_ns,
+                        checked_ids=checked_ids,
+                        absent_ids=checked_ids,
+                        remaining_ids=(),
+                        polls_used=polls_used,
+                        all_absent=True,
+                        duration_ms=duration_ms,
+                    )
+                except Exception:
+                    raise VectorStoreVerificationError(
+                        "Failed constructing AbsenceVerificationResult",
+                        mismatched_ids=(),
+                    ) from None
+                logger.info(
+                    "vectors_absence_verified",
+                    document_id=document_id,
+                    namespace=validated_ns,
+                    checked_count=len(checked_ids),
+                    polls_used=polls_used,
+                    duration_ms=duration_ms,
+                )
+                return result
+
+            if poll_idx < effective_polls and interval > 0.0:
+                rem_after_poll = deadline - self._clock()
+                if rem_after_poll <= 0.0:
+                    raise VectorStoreVerificationError(
+                        "Pinecone absence verification exhausted deadline before retry",
+                        mismatched_ids=last_remaining,
+                    )
+                self._sleep_fn(min(interval, rem_after_poll))
+
+        raise VectorStoreVerificationError(
+            "Pinecone absence verification exhausted maximum polls with remaining IDs",
+            mismatched_ids=last_remaining,
+            remaining_ids=last_remaining,
         )
 
     def delete_vectors(

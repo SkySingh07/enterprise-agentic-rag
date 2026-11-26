@@ -134,6 +134,10 @@ class VectorStoreAmbiguousWriteError(VectorStoreError):
     """Raised when a remote write/delete fails with an uncertain server outcome."""
 
 
+class VectorStoreHostMismatchError(VectorStoreError):
+    """Raised when resolved Pinecone index host changes or disagrees with scope."""
+
+
 class VectorStoreVerificationError(VectorStoreError):
     """Raised when bounded fetch verification detects missing or mismatched vectors."""
 
@@ -143,10 +147,52 @@ class VectorStoreVerificationError(VectorStoreError):
         *,
         missing_ids: tuple[str, ...] = (),
         mismatched_ids: tuple[str, ...] = (),
+        remaining_ids: tuple[str, ...] = (),
     ) -> None:
         super().__init__(message)
         self.missing_ids = missing_ids
         self.mismatched_ids = mismatched_ids
+        self.remaining_ids = remaining_ids
+
+
+class RegistryError(IngestionError):
+    """Base exception for ingestion registry, persistence, and locking errors."""
+
+
+class RegistryCorruptionError(RegistryError):
+    """Raised when persisted registry or staging state fails schema/integrity checks."""
+
+
+class RegistryPersistenceError(RegistryError):
+    """Raised when atomic persistence fails before or after target replacement."""
+
+    def __init__(self, message: str, *, replaced_target: bool = False) -> None:
+        super().__init__(message)
+        self.replaced_target = replaced_target
+
+
+class IngestionLockError(RegistryError):
+    """Raised when single-writer ingestion lock acquisition or release fails."""
+
+
+class InvalidStateTransitionError(RegistryError):
+    """Raised when an invalid registry lifecycle state transition is attempted."""
+
+
+class IngestionPipelineError(IngestionError):
+    """Raised when pipeline orchestration, scope validation, or execution fails."""
+
+
+class TargetScopeMismatchError(IngestionPipelineError):
+    """Raised when registry target storage or embedding space is incompatible."""
+
+
+class GlobalConfigurationError(IngestionPipelineError):
+    """Raised when global configuration preconditions are violated."""
+
+
+class IngestionRecoveryError(IngestionPipelineError):
+    """Raised when interrupted-ingestion recovery cannot safely proceed."""
 
 
 def _reject_bool_int(value: Any, *, field_name: str = "integer field") -> Any:
@@ -2048,3 +2094,1121 @@ class DeleteResult(BaseModel):
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("deleted_at must be timezone-aware")
         return value.astimezone(UTC)
+
+
+REGISTRY_SCHEMA_VERSION = "1.0"
+STAGING_SCHEMA_VERSION = "1.0"
+LOCK_SCHEMA_VERSION = "1.0"
+
+IngestionLifecycleState = Literal[
+    "PENDING_UPSERT",
+    "UPSERTED_UNVERIFIED",
+    "VERIFIED_PENDING_RETIRE",
+    "COMPLETED",
+]
+
+DocumentIngestionOutcomeStatus = Literal[
+    "ingested",
+    "updated",
+    "skipped_unchanged",
+    "recovered",
+    "failed",
+]
+
+_STAGING_FILENAME_PATTERN = re.compile(
+    r"\A[a-z0-9][a-z0-9-]{1,62}[a-z0-9]__[0-9a-f]{64}\.staging\.json\Z"
+)
+_SAFE_ERROR_CODE_PATTERN = re.compile(r"\A[a-z0-9_.-]{1,64}\Z")
+
+
+def _parse_deterministic_vector_id(vector_id: str) -> tuple[str, str, int]:
+    """Parse ``{document_id}__{fingerprint_64}__{chunk_index}`` strictly."""
+    parts = vector_id.split("__")
+    if len(parts) != 3:
+        raise ValueError("vector_id must follow {document_id}__{fp}__{chunk_index}")
+    doc_id, fp, idx_str = parts
+    if not _DOCUMENT_ID_PATTERN.fullmatch(doc_id):
+        raise ValueError("vector_id document_id segment is invalid")
+    if not _SHA256_HEX_PATTERN.fullmatch(fp):
+        raise ValueError("vector_id fingerprint segment must be 64-hex SHA-256")
+    if len(idx_str) < 5 or not idx_str.isdigit() or not idx_str.isascii():
+        raise ValueError("vector_id chunk_index segment must be >= 5 ASCII digits")
+    return doc_id, fp, int(idx_str)
+
+
+def _validate_optional_sha256(value: Any, *, field_name: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not _SHA256_HEX_PATTERN.fullmatch(value):
+        raise ValueError(f"{field_name} must be a 64-character lowercase hex SHA-256")
+    return value
+
+
+def _validate_optional_utc_datetime(
+    value: datetime | None, *, field_name: str
+) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"{field_name} must be timezone-aware")
+    return value.astimezone(UTC)
+
+
+def _validate_required_utc_datetime(value: datetime, *, field_name: str) -> datetime:
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"{field_name} must be timezone-aware")
+    return value.astimezone(UTC)
+
+
+def _validate_finite_non_negative_float(value: Any, *, field_name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{field_name} must be a finite numeric value")
+    as_float = float(value)
+    if not math.isfinite(as_float) or as_float < 0.0:
+        raise ValueError(f"{field_name} must be finite and >= 0")
+    return as_float
+
+
+class IdPresenceVerificationResult(BaseModel):
+    """Immutable result of bounded fetch-by-ID existence check (no content check)."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
+
+    verification_mode: Literal["id_presence_only"] = "id_presence_only"
+    document_id: str | None = None
+    index_name: str = Field(min_length=1, max_length=45, pattern=r"^[a-z0-9-]+$")
+    index_host: str
+    namespace: str
+    checked_ids: tuple[str, ...] = Field(min_length=1)
+    present_ids: tuple[str, ...] = ()
+    missing_ids: tuple[str, ...] = ()
+    polls_used: StrictInt = Field(ge=1)
+    all_present: StrictBool
+    duration_ms: float = Field(ge=0.0)
+    checked_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @field_validator("document_id", mode="before")
+    @classmethod
+    def _check_optional_doc_id(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str) or not _DOCUMENT_ID_PATTERN.fullmatch(
+            value.strip()
+        ):
+            raise ValueError("document_id must match ^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$")
+        return value.strip()
+
+    @field_validator("index_host", mode="before")
+    @classmethod
+    def _check_host(cls, value: Any) -> str:
+        return _validate_https_index_host(value)
+
+    @field_validator("namespace", mode="before")
+    @classmethod
+    def _check_namespace(cls, value: Any) -> str:
+        return _validate_ascii_identifier(
+            value, max_len=_NAMESPACE_MAX_LEN, field_name="namespace"
+        )
+
+    @field_validator("checked_ids", "present_ids", "missing_ids", mode="before")
+    @classmethod
+    def _check_id_groups(cls, value: Any) -> tuple[str, ...]:
+        return _validate_unique_vector_id_tuple(value, field_name="checked vector IDs")
+
+    @field_validator("duration_ms", mode="before")
+    @classmethod
+    def _check_duration(cls, value: Any) -> float:
+        return _validate_finite_non_negative_float(value, field_name="duration_ms")
+
+    @field_validator("polls_used", mode="before")
+    @classmethod
+    def _reject_bool_polls(cls, value: Any) -> Any:
+        return _reject_bool_int(value, field_name="polls_used")
+
+    @field_validator("checked_at")
+    @classmethod
+    def _normalize_checked_at(cls, value: datetime) -> datetime:
+        return _validate_required_utc_datetime(value, field_name="checked_at")
+
+    @model_validator(mode="after")
+    def _validate_partition(self) -> Self:
+        checked = set(self.checked_ids)
+        present = set(self.present_ids)
+        missing = set(self.missing_ids)
+        if (present | missing) != checked or (present & missing):
+            raise ValueError("present_ids and missing_ids must partition checked_ids")
+        if self.all_present != (len(self.missing_ids) == 0):
+            raise ValueError("all_present must match empty missing_ids")
+        return self
+
+
+class AbsenceVerificationResult(BaseModel):
+    """Immutable result of bounded fetch-by-ID absence verification after deletion.
+
+    Notes:
+        Confirmed fetch absence means bounded ``fetch`` returned no records for
+        the listed IDs; it does not establish immediate query-index compaction.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
+
+    verification_mode: Literal["fetch_absence_only"] = "fetch_absence_only"
+    document_id: str | None = None
+    index_name: str = Field(min_length=1, max_length=45, pattern=r"^[a-z0-9-]+$")
+    index_host: str
+    namespace: str
+    checked_ids: tuple[str, ...] = Field(min_length=1)
+    absent_ids: tuple[str, ...] = ()
+    remaining_ids: tuple[str, ...] = ()
+    polls_used: StrictInt = Field(ge=1)
+    all_absent: StrictBool
+    duration_ms: float = Field(ge=0.0)
+    verified_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @field_validator("document_id", mode="before")
+    @classmethod
+    def _check_optional_doc_id(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str) or not _DOCUMENT_ID_PATTERN.fullmatch(
+            value.strip()
+        ):
+            raise ValueError("document_id must match ^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$")
+        return value.strip()
+
+    @field_validator("index_host", mode="before")
+    @classmethod
+    def _check_host(cls, value: Any) -> str:
+        return _validate_https_index_host(value)
+
+    @field_validator("namespace", mode="before")
+    @classmethod
+    def _check_namespace(cls, value: Any) -> str:
+        return _validate_ascii_identifier(
+            value, max_len=_NAMESPACE_MAX_LEN, field_name="namespace"
+        )
+
+    @field_validator("checked_ids", "absent_ids", "remaining_ids", mode="before")
+    @classmethod
+    def _check_id_groups(cls, value: Any) -> tuple[str, ...]:
+        return _validate_unique_vector_id_tuple(value, field_name="checked vector IDs")
+
+    @field_validator("duration_ms", mode="before")
+    @classmethod
+    def _check_duration(cls, value: Any) -> float:
+        return _validate_finite_non_negative_float(value, field_name="duration_ms")
+
+    @field_validator("polls_used", mode="before")
+    @classmethod
+    def _reject_bool_polls(cls, value: Any) -> Any:
+        return _reject_bool_int(value, field_name="polls_used")
+
+    @field_validator("verified_at")
+    @classmethod
+    def _normalize_verified_at(cls, value: datetime) -> datetime:
+        return _validate_required_utc_datetime(value, field_name="verified_at")
+
+    @model_validator(mode="after")
+    def _validate_partition(self) -> Self:
+        checked = set(self.checked_ids)
+        absent = set(self.absent_ids)
+        remaining = set(self.remaining_ids)
+        if (absent | remaining) != checked or (absent & remaining):
+            raise ValueError("absent_ids and remaining_ids must partition checked_ids")
+        if self.all_absent != (len(self.remaining_ids) == 0):
+            raise ValueError("all_absent must match empty remaining_ids")
+        return self
+
+
+class RegistryNamespaceMap(BaseModel):
+    """Immutable domain-to-namespace binding stored inside the ingestion registry."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
+
+    kubernetes: str
+    intel: str
+    networking: str
+
+    @field_validator("kubernetes", "intel", "networking", mode="before")
+    @classmethod
+    def _check_ns(cls, value: Any) -> str:
+        return _validate_ascii_identifier(
+            value, max_len=_NAMESPACE_MAX_LEN, field_name="namespace"
+        )
+
+    @model_validator(mode="after")
+    def _require_distinct(self) -> Self:
+        if len({self.kubernetes, self.intel, self.networking}) != 3:
+            raise ValueError("Domain namespaces must be mutually distinct")
+        return self
+
+    def for_domain(self, domain: Domain) -> str:
+        """Return configured namespace for the given domain."""
+        if domain == "kubernetes":
+            return self.kubernetes
+        if domain == "intel":
+            return self.intel
+        if domain == "networking":
+            return self.networking
+        raise ValueError(f"Unsupported domain: {domain}")
+
+
+class RegistryTargetScope(BaseModel):
+    """Explicit single storage-target and embedding-space binding for a registry."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
+
+    provider: Literal["pinecone"] = "pinecone"
+    index_name: str = Field(min_length=1, max_length=45, pattern=r"^[a-z0-9-]+$")
+    index_host: str
+    namespaces: RegistryNamespaceMap
+    embedding_model_name: str = Field(min_length=1, max_length=200)
+    embedding_model_revision: str | None = None
+    revision_verified: StrictBool
+    embedding_dimension: Literal[384] = 384
+    metric: Literal["cosine"] = "cosine"
+    device: Literal["cpu"] = "cpu"
+    normalization: EmbeddingNormalizationStrategy = "l2"
+    fingerprint_schema_version: str = Field(default="1.0", min_length=1, max_length=32)
+
+    @field_validator("index_host", mode="before")
+    @classmethod
+    def _check_host(cls, value: Any) -> str:
+        return _validate_https_index_host(value)
+
+    @field_validator(
+        "embedding_model_name", "fingerprint_schema_version", mode="before"
+    )
+    @classmethod
+    def _strip_required_str(cls, value: Any) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("Configuration string field must be non-empty")
+        return value.strip()
+
+    @field_validator("embedding_model_revision", mode="before")
+    @classmethod
+    def _check_optional_revision(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str) or not _COMMIT_HASH_PATTERN.fullmatch(value):
+            raise ValueError(
+                "embedding_model_revision must be a 40-char lowercase commit hex"
+            )
+        return value
+
+    @field_validator("embedding_dimension", mode="before")
+    @classmethod
+    def _reject_bool_dim(cls, value: Any) -> Any:
+        return _reject_bool_int(value, field_name="embedding_dimension")
+
+    @model_validator(mode="after")
+    def _validate_revision_consistency(self) -> Self:
+        if self.revision_verified and self.embedding_model_revision is None:
+            raise ValueError("revision_verified=True requires embedding_model_revision")
+        return self
+
+
+class IngestionRegistryEntry(BaseModel):
+    """Immutable per-document lifecycle entry enforcing state and ownership bounds."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
+
+    document_id: str
+    domain: Domain
+    namespace: str
+    state: IngestionLifecycleState
+    active_source_hash_sha256: str | None = None
+    active_pre_config_digest: str | None = None
+    active_ingestion_fingerprint: str | None = None
+    active_vector_ids: tuple[str, ...] = ()
+    pending_source_hash_sha256: str | None = None
+    pending_pre_config_digest: str | None = None
+    pending_ingestion_fingerprint: str | None = None
+    pending_vector_ids: tuple[str, ...] = ()
+    pending_staging_filename: str | None = None
+    pending_staging_sha256: str | None = None
+    previous_vector_ids_pending_retire: tuple[str, ...] = ()
+    retire_delete_acknowledged: StrictBool = False
+    recovery_detail: VectorOperationRecoveryDetail | None = None
+    recovery_attempts: StrictInt = Field(default=0, ge=0, le=100)
+    last_error_code: str | None = None
+    last_verified_at: datetime | None = None
+    last_retired_at: datetime | None = None
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @field_validator("document_id", mode="before")
+    @classmethod
+    def _check_doc_id(cls, value: Any) -> str:
+        if not isinstance(value, str) or not _DOCUMENT_ID_PATTERN.fullmatch(value):
+            raise ValueError("document_id must match ^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$")
+        return value
+
+    @field_validator("namespace", mode="before")
+    @classmethod
+    def _check_ns(cls, value: Any) -> str:
+        return _validate_ascii_identifier(
+            value, max_len=_NAMESPACE_MAX_LEN, field_name="namespace"
+        )
+
+    @field_validator(
+        "active_source_hash_sha256",
+        "active_pre_config_digest",
+        "active_ingestion_fingerprint",
+        "pending_source_hash_sha256",
+        "pending_pre_config_digest",
+        "pending_ingestion_fingerprint",
+        "pending_staging_sha256",
+        mode="before",
+    )
+    @classmethod
+    def _check_hashes(cls, value: Any, info: Any) -> str | None:
+        return _validate_optional_sha256(value, field_name=info.field_name)
+
+    @field_validator("pending_staging_filename", mode="before")
+    @classmethod
+    def _check_staging_filename(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str) or not _STAGING_FILENAME_PATTERN.fullmatch(value):
+            raise ValueError(
+                "pending_staging_filename must be a safe deterministic .staging.json "
+                "filename"
+            )
+        return value
+
+    @field_validator(
+        "active_vector_ids",
+        "pending_vector_ids",
+        "previous_vector_ids_pending_retire",
+        mode="before",
+    )
+    @classmethod
+    def _check_vector_tuples(cls, value: Any, info: Any) -> tuple[str, ...]:
+        return _validate_unique_vector_id_tuple(value, field_name=info.field_name)
+
+    @field_validator("recovery_attempts", mode="before")
+    @classmethod
+    def _reject_bool_attempts(cls, value: Any) -> Any:
+        return _reject_bool_int(value, field_name="recovery_attempts")
+
+    @field_validator("last_error_code", mode="before")
+    @classmethod
+    def _check_error_code(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str) or not _SAFE_ERROR_CODE_PATTERN.fullmatch(value):
+            raise ValueError("last_error_code must be a safe identifier code")
+        return value
+
+    @field_validator("last_verified_at", "last_retired_at")
+    @classmethod
+    def _normalize_optional_ts(
+        cls, value: datetime | None, info: Any
+    ) -> datetime | None:
+        return _validate_optional_utc_datetime(value, field_name=info.field_name)
+
+    @field_validator("updated_at")
+    @classmethod
+    def _normalize_updated_at(cls, value: datetime) -> datetime:
+        return _validate_required_utc_datetime(value, field_name="updated_at")
+
+    @model_validator(mode="after")
+    def _validate_state_and_ownership(self) -> Self:
+        active_scalars = (
+            self.active_source_hash_sha256,
+            self.active_pre_config_digest,
+            self.active_ingestion_fingerprint,
+        )
+        has_active_scalars = all(x is not None for x in active_scalars)
+        no_active_scalars = all(x is None for x in active_scalars)
+        if not (has_active_scalars or no_active_scalars):
+            raise ValueError("Active digest fields must be all present or all None")
+        if has_active_scalars != bool(self.active_vector_ids):
+            raise ValueError(
+                "active_vector_ids presence must match active digest fields"
+            )
+        for vid in self.active_vector_ids:
+            vid_doc, vid_fp, _ = _parse_deterministic_vector_id(vid)
+            if (
+                vid_doc != self.document_id
+                or vid_fp != self.active_ingestion_fingerprint
+            ):
+                raise ValueError(
+                    "active_vector_ids must match entry document_id and active "
+                    "fingerprint"
+                )
+
+        pending_scalars = (
+            self.pending_source_hash_sha256,
+            self.pending_pre_config_digest,
+            self.pending_ingestion_fingerprint,
+        )
+        has_pending_scalars = all(x is not None for x in pending_scalars)
+        no_pending_scalars = all(x is None for x in pending_scalars)
+        if not (has_pending_scalars or no_pending_scalars):
+            raise ValueError("Pending digest fields must be all present or all None")
+        if has_pending_scalars != bool(self.pending_vector_ids):
+            raise ValueError(
+                "pending_vector_ids presence must match pending digest fields"
+            )
+        for vid in self.pending_vector_ids:
+            vid_doc, vid_fp, _ = _parse_deterministic_vector_id(vid)
+            if (
+                vid_doc != self.document_id
+                or vid_fp != self.pending_ingestion_fingerprint
+            ):
+                raise ValueError(
+                    "pending_vector_ids must match entry document_id and pending "
+                    "fingerprint"
+                )
+
+        has_staging = (
+            self.pending_staging_filename is not None
+            and self.pending_staging_sha256 is not None
+        )
+        no_staging = (
+            self.pending_staging_filename is None
+            and self.pending_staging_sha256 is None
+        )
+        if not (has_staging or no_staging):
+            raise ValueError(
+                "pending_staging_filename and pending_staging_sha256 must be paired"
+            )
+
+        for vid in self.previous_vector_ids_pending_retire:
+            vid_doc, _, _ = _parse_deterministic_vector_id(vid)
+            if vid_doc != self.document_id:
+                raise ValueError(
+                    "previous_vector_ids_pending_retire cannot target another document"
+                )
+
+        if self.recovery_detail is not None:
+            rec = self.recovery_detail
+            if rec.namespace != self.namespace:
+                raise ValueError("recovery_detail.namespace must match entry.namespace")
+            rec_all = (
+                set(rec.confirmed_vector_ids)
+                | set(rec.uncertain_or_failed_vector_ids)
+                | set(rec.unattempted_vector_ids)
+            )
+            for vid in rec_all:
+                vid_doc, _, _ = _parse_deterministic_vector_id(vid)
+                if vid_doc != self.document_id:
+                    raise ValueError(
+                        "recovery_detail vector IDs cannot target another document"
+                    )
+
+        if self.state in ("PENDING_UPSERT", "UPSERTED_UNVERIFIED"):
+            if not has_pending_scalars or not has_staging:
+                raise ValueError(
+                    f"{self.state} requires full pending digests, IDs, and staging"
+                )
+            if self.pending_staging_filename != (
+                f"{self.document_id}__{self.pending_ingestion_fingerprint}.staging.json"
+            ):
+                raise ValueError(
+                    "pending_staging_filename must embed entry document_id and "
+                    "pending_ingestion_fingerprint"
+                )
+            if (
+                self.previous_vector_ids_pending_retire
+                or self.retire_delete_acknowledged
+            ):
+                raise ValueError(f"{self.state} cannot hold pending retirement state")
+            if self.recovery_detail is not None:
+                if self.recovery_detail.operation != "upsert":
+                    raise ValueError(
+                        f"{self.state} recovery_detail must have operation='upsert'"
+                    )
+                pending_set = set(self.pending_vector_ids)
+                rec_ids = (
+                    set(self.recovery_detail.confirmed_vector_ids)
+                    | set(self.recovery_detail.uncertain_or_failed_vector_ids)
+                    | set(self.recovery_detail.unattempted_vector_ids)
+                )
+                if rec_ids != pending_set:
+                    raise ValueError(
+                        "Upsert recovery_detail IDs must match pending_vector_ids"
+                    )
+        elif self.state == "VERIFIED_PENDING_RETIRE":
+            if not has_active_scalars or not has_staging:
+                raise ValueError(
+                    "VERIFIED_PENDING_RETIRE requires committed active version and "
+                    "retained replacement staging artifact"
+                )
+            if has_pending_scalars:
+                raise ValueError(
+                    "VERIFIED_PENDING_RETIRE must clear pending replacement fields "
+                    "after promotion"
+                )
+            if self.pending_staging_filename != (
+                f"{self.document_id}__{self.active_ingestion_fingerprint}.staging.json"
+            ):
+                raise ValueError(
+                    "VERIFIED_PENDING_RETIRE staging artifact must match active "
+                    "replacement fingerprint"
+                )
+            if not self.previous_vector_ids_pending_retire:
+                raise ValueError(
+                    "VERIFIED_PENDING_RETIRE requires non-empty "
+                    "previous_vector_ids_pending_retire"
+                )
+            if set(self.previous_vector_ids_pending_retire) & set(
+                self.active_vector_ids
+            ):
+                raise ValueError(
+                    "previous_vector_ids_pending_retire must be disjoint from "
+                    "active_vector_ids"
+                )
+            if self.recovery_detail is not None:
+                if self.recovery_detail.operation != "delete":
+                    raise ValueError(
+                        "VERIFIED_PENDING_RETIRE recovery_detail must have "
+                        "operation='delete'"
+                    )
+                retire_set = set(self.previous_vector_ids_pending_retire)
+                rec_ids = (
+                    set(self.recovery_detail.confirmed_vector_ids)
+                    | set(self.recovery_detail.uncertain_or_failed_vector_ids)
+                    | set(self.recovery_detail.unattempted_vector_ids)
+                )
+                if rec_ids != retire_set:
+                    raise ValueError(
+                        "Delete recovery_detail IDs must match "
+                        "previous_vector_ids_pending_retire"
+                    )
+        else:  # COMPLETED
+            if not has_active_scalars:
+                raise ValueError("COMPLETED requires active digest and vector_ids")
+            if (
+                not no_pending_scalars
+                or not no_staging
+                or self.previous_vector_ids_pending_retire
+                or self.retire_delete_acknowledged
+                or self.recovery_detail is not None
+            ):
+                raise ValueError(
+                    "COMPLETED must have no pending, staging, retire, or recovery data"
+                )
+
+        return self
+
+    def validated_update(self, **updates: Any) -> IngestionRegistryEntry:
+        """Return a fully re-validated copy instead of unvalidated model_copy."""
+        payload = self.model_dump(mode="python")
+        payload.update(updates)
+        return type(self).model_validate(payload)
+
+
+def _serialize_registry_entries(
+    mapping: MappingProxyType[str, IngestionRegistryEntry],
+) -> dict[str, dict[str, Any]]:
+    return {key: mapping[key].model_dump(mode="json") for key in sorted(mapping.keys())}
+
+
+ImmutableRegistryEntries = Annotated[
+    MappingProxyType[str, IngestionRegistryEntry],
+    PlainSerializer(_serialize_registry_entries, return_type=dict[str, Any]),
+]
+
+
+def _serialize_state_counts(mapping: MappingProxyType[str, int]) -> dict[str, int]:
+    return {key: mapping[key] for key in sorted(mapping.keys())}
+
+
+ImmutableStateCounts = Annotated[
+    MappingProxyType[str, int],
+    PlainSerializer(_serialize_state_counts, return_type=dict[str, int]),
+]
+
+
+class IngestionRegistryState(BaseModel):
+    """Deeply immutable root state stored in ``ingestion_registry.json``."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+        arbitrary_types_allowed=True,
+    )
+
+    schema_version: Literal["1.0"] = REGISTRY_SCHEMA_VERSION
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    target_scope: RegistryTargetScope
+    entries: ImmutableRegistryEntries = Field(
+        default_factory=lambda: MappingProxyType({})
+    )
+
+    @field_validator("created_at", "updated_at")
+    @classmethod
+    def _normalize_timestamps(cls, value: datetime, info: Any) -> datetime:
+        return _validate_required_utc_datetime(value, field_name=info.field_name)
+
+    @field_validator("entries", mode="before")
+    @classmethod
+    def _validate_and_freeze_entries(
+        cls, value: Any
+    ) -> MappingProxyType[str, IngestionRegistryEntry]:
+        if isinstance(value, (MappingProxyType, Mapping)):
+            items = value.items()
+        else:
+            raise ValueError("entries must be a mapping of document_id to entry")
+
+        frozen: dict[str, IngestionRegistryEntry] = {}
+        for raw_key, raw_entry in items:
+            if not isinstance(raw_key, str) or not _DOCUMENT_ID_PATTERN.fullmatch(
+                raw_key
+            ):
+                raise ValueError("Registry entry key must be a valid document_id")
+            entry = (
+                raw_entry
+                if isinstance(raw_entry, IngestionRegistryEntry)
+                else IngestionRegistryEntry.model_validate(raw_entry)
+            )
+            if entry.document_id != raw_key:
+                raise ValueError("Registry entry key must match entry.document_id")
+            frozen[raw_key] = entry
+        return MappingProxyType({k: frozen[k] for k in sorted(frozen.keys())})
+
+    @model_validator(mode="after")
+    def _validate_entries_against_scope(self) -> Self:
+        if self.updated_at < self.created_at:
+            raise ValueError("Registry updated_at cannot precede created_at")
+        for entry in self.entries.values():
+            expected_ns = self.target_scope.namespaces.for_domain(entry.domain)
+            if entry.namespace != expected_ns:
+                raise ValueError(
+                    "Registry entry namespace disagrees with target_scope.namespaces"
+                )
+        return self
+
+
+class StagedPreparedVectors(BaseModel):
+    """Integrity-checked transient staging artifact for in-flight recovery."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
+
+    staging_schema_version: Literal["1.0"] = STAGING_SCHEMA_VERSION
+    document_id: str
+    content_hash_sha256: str
+    ingestion_fingerprint: str
+    index_name: str = Field(min_length=1, max_length=45, pattern=r"^[a-z0-9-]+$")
+    index_host: str
+    namespace: str
+    embedding_model_name: str = Field(min_length=1, max_length=200)
+    embedding_model_revision: str | None = None
+    embedding_dimension: Literal[384] = 384
+    metric: Literal["cosine"] = "cosine"
+    records: tuple[VectorRecord, ...] = Field(min_length=1)
+    config_snapshot: VectorStoreConfigSnapshot
+    staged_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @field_validator("document_id", mode="before")
+    @classmethod
+    def _check_doc_id(cls, value: Any) -> str:
+        if not isinstance(value, str) or not _DOCUMENT_ID_PATTERN.fullmatch(value):
+            raise ValueError("document_id format is invalid")
+        return value
+
+    @field_validator("content_hash_sha256", "ingestion_fingerprint", mode="before")
+    @classmethod
+    def _check_hex64(cls, value: Any, info: Any) -> str:
+        if not isinstance(value, str) or not _SHA256_HEX_PATTERN.fullmatch(value):
+            raise ValueError(f"{info.field_name} must be a 64-char hex SHA-256")
+        return value
+
+    @field_validator("index_host", mode="before")
+    @classmethod
+    def _check_host(cls, value: Any) -> str:
+        return _validate_https_index_host(value)
+
+    @field_validator("namespace", mode="before")
+    @classmethod
+    def _check_ns(cls, value: Any) -> str:
+        return _validate_ascii_identifier(
+            value, max_len=_NAMESPACE_MAX_LEN, field_name="namespace"
+        )
+
+    @field_validator("embedding_model_name", mode="before")
+    @classmethod
+    def _strip_model_name(cls, value: Any) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("embedding_model_name must be non-empty")
+        return value.strip()
+
+    @field_validator("embedding_model_revision", mode="before")
+    @classmethod
+    def _check_revision(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str) or not _COMMIT_HASH_PATTERN.fullmatch(value):
+            raise ValueError(
+                "embedding_model_revision must be a 40-char lowercase commit hex"
+            )
+        return value
+
+    @field_validator("embedding_dimension", mode="before")
+    @classmethod
+    def _reject_bool_dim(cls, value: Any) -> Any:
+        return _reject_bool_int(value, field_name="embedding_dimension")
+
+    @field_validator("staged_at")
+    @classmethod
+    def _normalize_staged_at(cls, value: datetime) -> datetime:
+        return _validate_required_utc_datetime(value, field_name="staged_at")
+
+    @model_validator(mode="after")
+    def _validate_records_consistency(self) -> Self:
+        if self.config_snapshot.index_name != self.index_name:
+            raise ValueError("config_snapshot.index_name must match staged index_name")
+        if self.config_snapshot.namespace != self.namespace:
+            raise ValueError("config_snapshot.namespace must match staged namespace")
+        seen_ids: set[str] = set()
+        for expected_idx, rec in enumerate(self.records):
+            if rec.vector_id in seen_ids:
+                raise ValueError("Duplicate vector_id in staged records")
+            seen_ids.add(rec.vector_id)
+            meta = rec.metadata
+            if meta["document_id"] != self.document_id:
+                raise ValueError("Staged record document_id mismatch")
+            if meta["content_hash_sha256"] != self.content_hash_sha256:
+                raise ValueError("Staged record content_hash_sha256 mismatch")
+            if meta["ingestion_fingerprint"] != self.ingestion_fingerprint:
+                raise ValueError("Staged record ingestion_fingerprint mismatch")
+            if meta["chunk_index"] != expected_idx:
+                raise ValueError("Staged record chunk_index must be sequential")
+            if meta["embedding_model_name"] != self.embedding_model_name:
+                raise ValueError("Staged record embedding_model_name mismatch")
+            if meta.get("embedding_model_revision") != self.embedding_model_revision:
+                raise ValueError("Staged record embedding_model_revision mismatch")
+        return self
+
+
+class IngestionLockMetadata(BaseModel):
+    """Ownership and crash-detection metadata stored inside ``ingestion.lock``."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
+
+    lock_version: Literal["1.0"] = LOCK_SCHEMA_VERSION
+    status: Literal["active", "released"]
+    lock_token: str = Field(min_length=32, max_length=128, pattern=r"^[0-9a-f]+$")
+    pid: StrictInt = Field(ge=0)
+    hostname: str = Field(min_length=1, max_length=255)
+    operation: str = Field(min_length=1, max_length=64, pattern=r"^[a-z0-9_.-]+$")
+    acquired_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    released_at: datetime | None = None
+
+    @field_validator("pid", mode="before")
+    @classmethod
+    def _reject_bool_pid(cls, value: Any) -> Any:
+        return _reject_bool_int(value, field_name="pid")
+
+    @field_validator("acquired_at")
+    @classmethod
+    def _normalize_acquired_at(cls, value: datetime) -> datetime:
+        return _validate_required_utc_datetime(value, field_name="acquired_at")
+
+    @field_validator("released_at")
+    @classmethod
+    def _normalize_released_at(cls, value: datetime | None) -> datetime | None:
+        return _validate_optional_utc_datetime(value, field_name="released_at")
+
+    @model_validator(mode="after")
+    def _validate_status_fields(self) -> Self:
+        if self.status == "active" and self.released_at is not None:
+            raise ValueError("Active lock cannot record released_at")
+        if self.status == "released" and self.released_at is None:
+            raise ValueError("Released lock must record released_at")
+        return self
+
+
+class DocumentIngestionResult(BaseModel):
+    """Immutable per-document execution or recovery result from IngestionPipeline."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
+
+    document_id: str
+    domain: Domain
+    namespace: str
+    status: DocumentIngestionOutcomeStatus
+    state: IngestionLifecycleState | None = None
+    source_hash_sha256: str | None = None
+    pre_config_digest: str | None = None
+    ingestion_fingerprint: str | None = None
+    active_vector_ids: tuple[str, ...] = ()
+    retired_vector_ids: tuple[str, ...] = ()
+    id_presence_verification: IdPresenceVerificationResult | None = None
+    content_verification: VerificationResult | None = None
+    absence_verification: AbsenceVerificationResult | None = None
+    error_type: str | None = None
+    error_message: str | None = None
+    reproducibility_warnings: tuple[str, ...] = ()
+    duration_ms: float = Field(ge=0.0)
+    completed_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @field_validator("document_id", mode="before")
+    @classmethod
+    def _check_doc_id(cls, value: Any) -> str:
+        if not isinstance(value, str) or not _DOCUMENT_ID_PATTERN.fullmatch(value):
+            raise ValueError("document_id format is invalid")
+        return value
+
+    @field_validator("namespace", mode="before")
+    @classmethod
+    def _check_ns(cls, value: Any) -> str:
+        return _validate_ascii_identifier(
+            value, max_len=_NAMESPACE_MAX_LEN, field_name="namespace"
+        )
+
+    @field_validator(
+        "source_hash_sha256",
+        "pre_config_digest",
+        "ingestion_fingerprint",
+        mode="before",
+    )
+    @classmethod
+    def _check_hashes(cls, value: Any, info: Any) -> str | None:
+        return _validate_optional_sha256(value, field_name=info.field_name)
+
+    @field_validator("active_vector_ids", "retired_vector_ids", mode="before")
+    @classmethod
+    def _check_vector_tuples(cls, value: Any, info: Any) -> tuple[str, ...]:
+        return _validate_unique_vector_id_tuple(value, field_name=info.field_name)
+
+    @field_validator("duration_ms", mode="before")
+    @classmethod
+    def _check_duration(cls, value: Any) -> float:
+        return _validate_finite_non_negative_float(value, field_name="duration_ms")
+
+    @field_validator("completed_at")
+    @classmethod
+    def _normalize_completed_at(cls, value: datetime) -> datetime:
+        return _validate_required_utc_datetime(value, field_name="completed_at")
+
+    @model_validator(mode="after")
+    def _validate_status_semantics(self) -> Self:
+        if self.status == "failed":
+            if not self.error_type or not self.error_message:
+                raise ValueError("Failed outcome requires sanitized error_type/message")
+        elif self.error_type is not None or self.error_message is not None:
+            raise ValueError("Non-failed outcome cannot set error fields")
+        if self.status == "skipped_unchanged" and self.content_verification is not None:
+            raise ValueError(
+                "skipped_unchanged uses id_presence_verification, not "
+                "content_verification"
+            )
+        return self
+
+
+class CorpusIngestionResult(BaseModel):
+    """Immutable aggregate outcome from ``IngestionPipeline.ingest_corpus``."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
+
+    corpus_name: str = Field(min_length=1, max_length=200)
+    manifest_schema_version: str = Field(min_length=1, max_length=32)
+    target_index_name: str = Field(min_length=1, max_length=45, pattern=r"^[a-z0-9-]+$")
+    target_index_host: str
+    on_error: Literal["fail_fast", "continue"]
+    total_documents: StrictInt = Field(ge=0)
+    ingested_count: StrictInt = Field(ge=0)
+    updated_count: StrictInt = Field(ge=0)
+    skipped_count: StrictInt = Field(ge=0)
+    recovered_count: StrictInt = Field(ge=0)
+    failed_count: StrictInt = Field(ge=0)
+    orphaned_staging_cleaned: StrictInt = Field(default=0, ge=0)
+    outcomes: tuple[DocumentIngestionResult, ...]
+    duration_ms: float = Field(ge=0.0)
+    completed_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @field_validator("target_index_host", mode="before")
+    @classmethod
+    def _check_host(cls, value: Any) -> str:
+        return _validate_https_index_host(value)
+
+    @field_validator(
+        "total_documents",
+        "ingested_count",
+        "updated_count",
+        "skipped_count",
+        "recovered_count",
+        "failed_count",
+        "orphaned_staging_cleaned",
+        mode="before",
+    )
+    @classmethod
+    def _reject_bool_counts(cls, value: Any, info: Any) -> Any:
+        return _reject_bool_int(value, field_name=info.field_name)
+
+    @field_validator("duration_ms", mode="before")
+    @classmethod
+    def _check_duration(cls, value: Any) -> float:
+        return _validate_finite_non_negative_float(value, field_name="duration_ms")
+
+    @field_validator("completed_at")
+    @classmethod
+    def _normalize_completed_at(cls, value: datetime) -> datetime:
+        return _validate_required_utc_datetime(value, field_name="completed_at")
+
+    @model_validator(mode="after")
+    def _validate_counts(self) -> Self:
+        if len(self.outcomes) != self.total_documents:
+            raise ValueError("len(outcomes) must equal total_documents")
+        total = (
+            self.ingested_count
+            + self.updated_count
+            + self.skipped_count
+            + self.recovered_count
+            + self.failed_count
+        )
+        if total != self.total_documents:
+            raise ValueError("Status counts must sum to total_documents")
+        return self
+
+
+class CorpusRecoveryResult(BaseModel):
+    """Immutable aggregate outcome from ``IngestionPipeline.recover_interrupted``."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
+
+    target_index_name: str = Field(min_length=1, max_length=45, pattern=r"^[a-z0-9-]+$")
+    target_index_host: str
+    attempted_count: StrictInt = Field(ge=0)
+    recovered_count: StrictInt = Field(ge=0)
+    failed_count: StrictInt = Field(ge=0)
+    orphaned_staging_cleaned: StrictInt = Field(default=0, ge=0)
+    outcomes: tuple[DocumentIngestionResult, ...]
+    duration_ms: float = Field(ge=0.0)
+    completed_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @field_validator("target_index_host", mode="before")
+    @classmethod
+    def _check_host(cls, value: Any) -> str:
+        return _validate_https_index_host(value)
+
+    @field_validator(
+        "attempted_count",
+        "recovered_count",
+        "failed_count",
+        "orphaned_staging_cleaned",
+        mode="before",
+    )
+    @classmethod
+    def _reject_bool_counts(cls, value: Any, info: Any) -> Any:
+        return _reject_bool_int(value, field_name=info.field_name)
+
+    @field_validator("duration_ms", mode="before")
+    @classmethod
+    def _check_duration(cls, value: Any) -> float:
+        return _validate_finite_non_negative_float(value, field_name="duration_ms")
+
+    @field_validator("completed_at")
+    @classmethod
+    def _normalize_completed_at(cls, value: datetime) -> datetime:
+        return _validate_required_utc_datetime(value, field_name="completed_at")
+
+    @model_validator(mode="after")
+    def _validate_counts(self) -> Self:
+        if len(self.outcomes) != self.attempted_count:
+            raise ValueError("len(outcomes) must equal attempted_count")
+        if (self.recovered_count + self.failed_count) != self.attempted_count:
+            raise ValueError(
+                "recovered_count + failed_count must equal attempted_count"
+            )
+        return self
+
+
+class RegistryStatusReport(BaseModel):
+    """Read-only snapshot returned by ``IngestionPipeline.inspect_status``."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+        arbitrary_types_allowed=True,
+    )
+
+    registry_exists: StrictBool
+    schema_version: str | None = None
+    target_scope: RegistryTargetScope | None = None
+    total_entries: StrictInt = Field(ge=0)
+    counts_by_state: ImmutableStateCounts = Field(
+        default_factory=lambda: MappingProxyType({})
+    )
+    incomplete_document_ids: tuple[str, ...] = ()
+    entries: tuple[IngestionRegistryEntry, ...] = ()
+    orphaned_staging_files: tuple[str, ...] = ()
+    lock_present: StrictBool = False
+    inspected_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @field_validator("total_entries", mode="before")
+    @classmethod
+    def _reject_bool_total(cls, value: Any) -> Any:
+        return _reject_bool_int(value, field_name="total_entries")
+
+    @field_validator("counts_by_state", mode="before")
+    @classmethod
+    def _freeze_counts(cls, value: Any) -> MappingProxyType[str, int]:
+        if isinstance(value, (MappingProxyType, Mapping)):
+            items = value.items()
+        else:
+            raise ValueError("counts_by_state must be a mapping")
+        cleaned: dict[str, int] = {}
+        for key, count in items:
+            if key not in (
+                "PENDING_UPSERT",
+                "UPSERTED_UNVERIFIED",
+                "VERIFIED_PENDING_RETIRE",
+                "COMPLETED",
+            ):
+                raise ValueError("Invalid lifecycle state in counts_by_state")
+            if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+                raise ValueError("State count must be a non-negative integer")
+            cleaned[key] = count
+        return MappingProxyType({k: cleaned[k] for k in sorted(cleaned.keys())})
+
+    @field_validator("inspected_at")
+    @classmethod
+    def _normalize_inspected_at(cls, value: datetime) -> datetime:
+        return _validate_required_utc_datetime(value, field_name="inspected_at")
