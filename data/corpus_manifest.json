@@ -1,0 +1,155 @@
+{
+  "schema_version": "1.0",
+  "corpus_name": "enterprise-agentic-rag-core-v1",
+  "description": "Curated 12-document technical corpus covering Kubernetes core concepts, Intel Ethernet 800 Series / E810 & DPDK documentation, and foundational IETF networking RFCs.",
+  "documents": [
+    {
+      "document_id": "k8s-pods",
+      "domain": "kubernetes",
+      "title": "Kubernetes Concepts: Pods",
+      "source_url": "https://raw.githubusercontent.com/kubernetes/website/7c81c4a67b17aa329f277a53b9e9111fb03b0ede/content/en/docs/concepts/workloads/pods/_index.md",
+      "relative_path": "kubernetes/pods.md",
+      "file_type": "md",
+      "source_version": "7c81c4a67b17aa329f277a53b9e9111fb03b0ede",
+      "license_name": "CC-BY-4.0",
+      "parser_hint": "local"
+    },
+    {
+      "document_id": "k8s-deployments",
+      "domain": "kubernetes",
+      "title": "Kubernetes Concepts: Deployments",
+      "source_url": "https://raw.githubusercontent.com/kubernetes/website/7c81c4a67b17aa329f277a53b9e9111fb03b0ede/content/en/docs/concepts/workloads/controllers/deployment.md",
+      "relative_path": "kubernetes/deployments.md",
+      "file_type": "md",
+      "source_version": "7c81c4a67b17aa329f277a53b9e9111fb03b0ede",
+      "license_name": "CC-BY-4.0",
+      "parser_hint": "local"
+    },
+    {
+      "document_id": "k8s-services",
+      "domain": "kubernetes",
+      "title": "Kubernetes Concepts: Services",
+      "source_url": "https://raw.githubusercontent.com/kubernetes/website/7c81c4a67b17aa329f277a53b9e9111fb03b0ede/content/en/docs/concepts/services-networking/service.md",
+      "relative_path": "kubernetes/services.md",
+      "file_type": "md",
+      "source_version": "7c81c4a67b17aa329f277a53b9e9111fb03b0ede",
+      "license_name": "CC-BY-4.0",
+      "parser_hint": "local"
+    },
+    {
+      "document_id": "k8s-configmaps",
+      "domain": "kubernetes",
+      "title": "Kubernetes Concepts: ConfigMaps",
+      "source_url": "https://raw.githubusercontent.com/kubernetes/website/7c81c4a67b17aa329f277a53b9e9111fb03b0ede/content/en/docs/concepts/configuration/configmap.md",
+      "relative_path": "kubernetes/configmaps.md",
+      "file_type": "md",
+      "source_version": "7c81c4a67b17aa329f277a53b9e9111fb03b0ede",
+      "license_name": "CC-BY-4.0",
+      "parser_hint": "local"
+    },
+    {
+      "document_id": "k8s-network-policies",
+      "domain": "kubernetes",
+      "title": "Kubernetes Concepts: Network Policies",
+      "source_url": "https://raw.githubusercontent.com/kubernetes/website/7c81c4a67b17aa329f277a53b9e9111fb03b0ede/content/en/docs/concepts/services-networking/network-policies.md",
+      "relative_path": "kubernetes/network-policies.md",
+      "file_type": "md",
+      "source_version": "7c81c4a67b17aa329f277a53b9e9111fb03b0ede",
+      "license_name": "CC-BY-4.0",
+      "parser_hint": "local"
+    },
+    {
+      "document_id": "intel-e810-spec-update",
+      "domain": "intel",
+      "title": "Intel Ethernet Controller E810 Specification Update",
+      "source_url": "https://cdrdv2.intel.com/v1/dl/getContent/616943",
+      "relative_path": "intel/e810-specification-update.pdf",
+      "file_type": "pdf",
+      "license_name": "Intel Proprietary (Public Technical Documentation)",
+      "parser_hint": "llamaparse"
+    },
+    {
+      "document_id": "intel-800-feature-matrix",
+      "domain": "intel",
+      "title": "Intel Ethernet 800 Series Feature Support Matrix",
+      "source_url": "https://cdrdv2.intel.com/v1/dl/getContent/630155",
+      "relative_path": "intel/ethernet-800-feature-support-matrix.pdf",
+      "file_type": "pdf",
+      "license_name": "Intel Proprietary (Public Technical Documentation)",
+      "parser_hint": "llamaparse"
+    },
+    {
+      "document_id": "intel-e810-dpdk-guide",
+      "domain": "intel",
+      "title": "Intel Ethernet Controller E810 DPDK Configuration Guide",
+      "source_url": "https://cdrdv2.intel.com/v1/dl/getContent/764257",
+      "relative_path": "intel/e810-dpdk-configuration-guide.pdf",
+      "file_type": "pdf",
+      "license_name": "Intel Proprietary (Public Technical Documentation)",
+      "parser_hint": "llamaparse"
+    },
+    {
+      "document_id": "ietf-rfc-9293",
+      "domain": "networking",
+      "title": "RFC 9293: Transmission Control Protocol (TCP)",
+      "source_url": "https://www.rfc-editor.org/rfc/rfc9293.txt",
+      "relative_path": "networking/rfc9293.txt",
+      "file_type": "txt",
+      "source_version": "RFC 9293",
+      "publication_date": "2022-08-01",
+      "license_name": "IETF Trust Legal Provisions (RFC Editor)",
+      "supersedes": [
+        "RFC 793",
+        "RFC 879",
+        "RFC 2873",
+        "RFC 6093",
+        "RFC 6429",
+        "RFC 6528",
+        "RFC 6691"
+      ],
+      "parser_hint": "local"
+    },
+    {
+      "document_id": "ietf-rfc-791",
+      "domain": "networking",
+      "title": "RFC 791: Internet Protocol (IPv4)",
+      "source_url": "https://www.rfc-editor.org/rfc/rfc791.txt",
+      "relative_path": "networking/rfc791.txt",
+      "file_type": "txt",
+      "source_version": "RFC 791",
+      "publication_date": "1981-09-01",
+      "license_name": "IETF Trust / RFC Editor (Historical Standard)",
+      "supersedes": [
+        "RFC 760"
+      ],
+      "parser_hint": "local"
+    },
+    {
+      "document_id": "ietf-rfc-7348",
+      "domain": "networking",
+      "title": "RFC 7348: Virtual eXtensible Local Area Network (VXLAN)",
+      "source_url": "https://www.rfc-editor.org/rfc/rfc7348.txt",
+      "relative_path": "networking/rfc7348.txt",
+      "file_type": "txt",
+      "source_version": "RFC 7348",
+      "publication_date": "2014-08-01",
+      "license_name": "IETF Trust Legal Provisions (RFC Editor)",
+      "parser_hint": "local"
+    },
+    {
+      "document_id": "ietf-rfc-4271",
+      "domain": "networking",
+      "title": "RFC 4271: A Border Gateway Protocol 4 (BGP-4)",
+      "source_url": "https://www.rfc-editor.org/rfc/rfc4271.txt",
+      "relative_path": "networking/rfc4271.txt",
+      "file_type": "txt",
+      "source_version": "RFC 4271",
+      "publication_date": "2006-01-01",
+      "license_name": "IETF Trust Legal Provisions (RFC Editor)",
+      "supersedes": [
+        "RFC 1771"
+      ],
+      "parser_hint": "local"
+    }
+  ]
+}

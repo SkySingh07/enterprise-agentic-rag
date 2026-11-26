@@ -4,9 +4,9 @@ A production-style technical documentation assistant designed to answer question
 
 ## Current Development Status
 
-**Active Stage:** Phase 2H - Ingestion Registry & Pipeline Orchestration
+**Active Stage:** Phase 2I - Corpus Preparation & Manifest Validation
 
-Implemented through Phase 2H:
+Implemented through Phase 2I:
 - Reproducible Python 3.11.15 environment managed via `uv` (`pyproject.toml` and `uv.lock`), including CPU-only PyTorch routing (`https://download.pytorch.org/whl/cpu`), `sentence-transformers`, `pinecone`, and optional `[ingest]` (`llama-cloud`).
 - Centralized, validated application configuration using Pydantic Settings (`config/settings.py`) covering Phase 1 core settings and Phase 2 ingestion/embedding/Pinecone defaults (`220` payload tokens, `30` nominal overlap, `384` dims, `cosine`, `cost_effective` LlamaParse tier, `2026-11-19` LlamaParse version, `26214400` max document bytes).
 - Structured UTC JSON logging (`src/logging.py`) integrating `structlog` and Python's standard `logging` with `request_id` context isolation and secret/privacy redaction.
@@ -69,6 +69,25 @@ All external service credentials remain optional during offline development and 
 - **Privacy Policy:** Do not log raw user queries, prompts, completions, retrieved document contents, or credentials in ordinary log messages. By default, `src/logging.py` redacts both credential keys and raw RAG/LLM payload keys (`prompt`, `completion`, `document_text`, `context`, `query`, and nested equivalents) while preserving operational metadata (`request_id`, `document_id`, `chunk_count`, `token_count`, `latency_ms`).
 - **Redaction Limitations:** `SecretStr`, `hide_input_in_errors=True`, field-name matching, and regex-based redaction are defense-in-depth mechanisms, not absolute security guarantees. Arbitrary unstructured secrets or secrets manually interpolated into custom error text can still leak if passed outside recognized fields or patterns.
 - **Handler Ownership:** `configure_logging()` sets an explicit level on its handler (preventing child loggers from bypassing the threshold) and replaces only application-owned handlers when re-invoked. Third-party handlers attached to the root logger are preserved and are **not** protected by the application's redaction pipeline.
+
+## Corpus Preparation (Phase 2I)
+
+The curated 12-document corpus manifest is tracked at `data/corpus_manifest.json` (5 Kubernetes Markdown docs, 3 Intel E810/800 Series PDFs, and 4 IETF networking RFCs). Raw and processed documents remain excluded from Git via `.gitignore` (`data/raw/`, `data/processed/`).
+
+1. Download the public corpus into `data/raw/{kubernetes,intel,networking}/`:
+   ```powershell
+   uv run --locked --extra ingest python scripts/fetch_corpus.py
+   ```
+   Existing local files are skipped by default (pass `--overwrite` to re-download).
+2. Validate the manifest and local document discovery:
+   ```powershell
+   uv run --locked --extra ingest python -c "from pathlib import Path; from src.ingestion.discovery import discover_documents; r = discover_documents(Path('data/corpus_manifest.json'), Path('data/raw')); print(r.corpus_name, len(r.documents), r.unlisted_files)"
+   ```
+
+### Licensing & Third-Party Processing Notes
+- **Kubernetes documentation:** Licensed under `CC-BY-4.0` (`kubernetes/website`, commit-pinned).
+- **IETF RFCs:** Published under IETF Trust / RFC Editor terms. Note that RFC 791 (IPv4) and RFC 4271 (BGP-4) have subsequent updating RFCs; RFC 9293 obsoletes RFC 793.
+- **Intel documentation:** Intel proprietary technical documentation downloaded from public Intel URLs. Public download availability does not by itself grant permission for third-party cloud processing (such as LlamaParse or hosted LLM APIs); verify licensing/terms before submitting proprietary PDFs to external services.
 
 ## Running Tests & Quality Checks
 
