@@ -1,0 +1,442 @@
+"""Phase 4E.1 Evaluation CLI and Baseline Reporting."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from collections.abc import Callable, Sequence
+from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from config.settings import Settings, get_settings  # noqa: E402
+from src.evaluation.dataset import (  # noqa: E402
+    compute_file_sha256,
+    load_evaluation_dataset,
+)
+from src.evaluation.metrics import evaluate_run  # noqa: E402
+from src.evaluation.models import EvaluationDataset, EvaluationError  # noqa: E402
+from src.evaluation.reporting import (  # noqa: E402
+    build_run_metadata,
+    generate_run_id,
+    inspect_git_state,
+    write_evaluation_artifacts,
+)
+from src.evaluation.runner import (  # noqa: E402
+    BaselineSystemAdapter,
+    EvaluatedSystem,
+    EvaluationRunner,
+)
+from src.evaluation.semantic_evaluator import SemanticEvaluator  # noqa: E402
+from src.evaluation.semantic_models import (  # noqa: E402
+    SemanticEvaluationReport,
+    SemanticMetricConfig,
+    SemanticMetricName,
+)
+from src.gateway.models import GatewayError  # noqa: E402
+
+_DEFAULT_DEV_DATASET = _REPO_ROOT / "data" / "evaluation" / "dev_questions.json"
+_DEFAULT_TEST_DATASET = _REPO_ROOT / "data" / "evaluation" / "test_questions.json"
+_DEFAULT_OUTPUT_DIR = _REPO_ROOT / "data" / "evaluation_runs"
+
+_ALL_SEMANTIC_METRICS: tuple[SemanticMetricName, ...] = (
+    "ragas_faithfulness",
+    "ragas_answer_relevancy",
+    "ragas_context_precision",
+    "ragas_context_recall",
+    "judge_answer_correctness",
+    "judge_answer_completeness",
+)
+
+
+def _parse_metric_config(
+    *,
+    semantic: bool,
+    metrics_arg: str | None,
+) -> SemanticMetricConfig | None:
+    if metrics_arg is not None and not semantic:
+        raise ValueError("--metrics requires --semantic")
+    if not semantic:
+        return None
+    if metrics_arg is None:
+        return SemanticMetricConfig()
+
+    requested = [m.strip() for m in metrics_arg.split(",") if m.strip()]
+    if not requested:
+        raise ValueError("--metrics cannot be empty")
+    invalid = [m for m in requested if m not in _ALL_SEMANTIC_METRICS]
+    if invalid:
+        raise ValueError(f"Unknown semantic metric(s): {', '.join(invalid)}")
+    selected = set(requested)
+    return SemanticMetricConfig(
+        ragas_faithfulness="ragas_faithfulness" in selected,
+        ragas_answer_relevancy="ragas_answer_relevancy" in selected,
+        ragas_context_precision="ragas_context_precision" in selected,
+        ragas_context_recall="ragas_context_recall" in selected,
+        judge_answer_correctness="judge_answer_correctness" in selected,
+        judge_answer_completeness="judge_answer_completeness" in selected,
+    )
+
+
+def _select_questions(
+    dataset: EvaluationDataset,
+    *,
+    max_questions: int | None,
+    question_ids: Sequence[str] | None,
+) -> EvaluationDataset:
+    if max_questions is not None and question_ids:
+        raise ValueError("--max-questions and --question-id cannot be combined")
+    if max_questions is not None:
+        if isinstance(max_questions, bool) or max_questions < 1:
+            raise ValueError("--max-questions must be a positive integer")
+        return dataset.model_copy(
+            update={"questions": dataset.questions[:max_questions]}
+        )
+    if question_ids:
+        parsed_ids: list[str] = []
+        for item in question_ids:
+            for part in item.split(","):
+                stripped = part.strip()
+                if stripped:
+                    parsed_ids.append(stripped)
+        if not parsed_ids:
+            raise ValueError("--question-id cannot be empty")
+        by_id = {q.question_id: q for q in dataset.questions}
+        missing = [qid for qid in parsed_ids if qid not in by_id]
+        if missing:
+            raise ValueError(f"Unknown question_id(s): {', '.join(missing)}")
+        seen: set[str] = set()
+        wanted = []
+        for qid in parsed_ids:
+            if qid not in seen:
+                seen.add(qid)
+                wanted.append(qid)
+        selected_set = set(wanted)
+        filtered = tuple(q for q in dataset.questions if q.question_id in selected_set)
+        return dataset.model_copy(update={"questions": filtered})
+    return dataset
+
+
+def _estimate_semantic_calls(
+    *,
+    question_count: int,
+    semantic_config: SemanticMetricConfig | None,
+    settings: Settings,
+    top_k: int,
+) -> tuple[int, int]:
+    """Return (uncapped_estimate, budget_capped_estimate) for semantic calls."""
+    if semantic_config is None:
+        return 0, 0
+    per_q = 0
+    if semantic_config.ragas_faithfulness:
+        per_q += 2
+    if semantic_config.ragas_answer_relevancy:
+        per_q += semantic_config.answer_relevancy_strictness
+    if semantic_config.ragas_context_precision:
+        per_q += top_k
+    if semantic_config.ragas_context_recall:
+        per_q += 1
+    if (
+        semantic_config.judge_answer_correctness
+        or semantic_config.judge_answer_completeness
+    ):
+        per_q += 1
+    per_q_capped = min(per_q, settings.eval_max_calls_per_question)
+    uncapped = per_q * question_count
+    capped = min(per_q_capped * question_count, settings.eval_max_calls_per_run)
+    return uncapped, capped
+
+
+def _validate_zero_cost_safeguards(
+    *,
+    settings: Settings,
+    live: bool,
+    acknowledge_free_tier: bool,
+) -> None:
+    if settings.llm_gateway_backend != "direct_gemini":
+        raise GatewayError(
+            "Phase 4E.1 requires llm_gateway_backend='direct_gemini' "
+            f"(got {settings.llm_gateway_backend!r})"
+        )
+    if settings.llm_provider != "google":
+        raise GatewayError(
+            f"Phase 4E.1 requires llm_provider='google' (got {settings.llm_provider!r})"
+        )
+    if live and not acknowledge_free_tier:
+        raise ValueError(
+            "Live execution requires --acknowledge-free-tier-eligibility; note "
+            "that DEV_MAX_DAILY_USD=0 and this acknowledgement are application-side "
+            "safeguards and do not guarantee against provider billing."
+        )
+
+
+def run_evaluate_cli(
+    *,
+    system: str = "baseline",
+    split: str = "dev",
+    max_questions: int | None = None,
+    question_ids: Sequence[str] | None = None,
+    top_k: int | None = None,
+    per_namespace_top_k: int | None = None,
+    semantic: bool = False,
+    metrics: str | None = None,
+    output_dir: Path = _DEFAULT_OUTPUT_DIR,
+    live: bool = False,
+    acknowledge_free_tier: bool = False,
+    settings: Settings | None = None,
+    dataset_path: Path | None = None,
+    system_factory: Callable[[Settings], EvaluatedSystem] | None = None,
+    semantic_evaluator_factory: Callable[[Settings], SemanticEvaluator] | None = None,
+) -> int:
+    """Execute Phase 4E.1 offline dry-run or live baseline evaluation."""
+    if system != "baseline":
+        raise ValueError(f"Unsupported system in Phase 4E.1: {system!r}")
+    if split == "test":
+        raise EvaluationError(
+            "Held-out 'test' split execution is blocked in Phase 4E.1"
+        )
+    if split != "dev":
+        raise ValueError(f"Unsupported dataset split: {split!r}")
+
+    base_settings = settings or get_settings()
+    eff_top_k = top_k if top_k is not None else base_settings.retrieval_top_k
+    eff_per_ns = (
+        per_namespace_top_k
+        if per_namespace_top_k is not None
+        else base_settings.retrieval_per_namespace_top_k
+    )
+    if eff_top_k <= 0 or eff_per_ns <= 0:
+        raise ValueError("--top-k and --per-namespace-top-k must be positive")
+    if eff_per_ns < eff_top_k:
+        raise ValueError("--per-namespace-top-k must be >= --top-k")
+
+    effective_settings = base_settings.model_copy(
+        update={
+            "retrieval_top_k": eff_top_k,
+            "retrieval_per_namespace_top_k": eff_per_ns,
+        }
+    )
+    _validate_zero_cost_safeguards(
+        settings=effective_settings,
+        live=live,
+        acknowledge_free_tier=acknowledge_free_tier,
+    )
+    semantic_cfg = _parse_metric_config(semantic=semantic, metrics_arg=metrics)
+
+    resolved_dataset_path = dataset_path or _DEFAULT_DEV_DATASET
+    full_dataset = load_evaluation_dataset(resolved_dataset_path)
+    dataset_sha256 = compute_file_sha256(resolved_dataset_path)
+    selected_dataset = _select_questions(
+        full_dataset,
+        max_questions=max_questions,
+        question_ids=question_ids,
+    )
+    selected_count = len(selected_dataset.questions)
+    est_gen_calls = selected_count
+    est_sem_uncapped, est_sem_capped = _estimate_semantic_calls(
+        question_count=selected_count,
+        semantic_config=semantic_cfg,
+        settings=effective_settings,
+        top_k=eff_top_k,
+    )
+
+    enabled_sem = (
+        [m for m in _ALL_SEMANTIC_METRICS if getattr(semantic_cfg, m)]
+        if semantic_cfg is not None
+        else []
+    )
+
+    if not live:
+        print(
+            "[DRY-RUN] Offline evaluation plan (no live Pinecone/LLM/embedding calls):"
+        )
+        print(
+            f"  Dataset: {resolved_dataset_path} (split={full_dataset.split}, "
+            f"sha256={dataset_sha256})"
+        )
+        print(
+            f"  Questions: {selected_count}/{len(full_dataset.questions)} "
+            f"ids={[q.question_id for q in selected_dataset.questions]}"
+        )
+        print(
+            f"  System: {system} | backend={effective_settings.llm_gateway_backend} "
+            f"provider={effective_settings.llm_provider} "
+            f"model={effective_settings.llm_model} "
+            f"top_k={eff_top_k} per_ns_top_k={eff_per_ns}"
+        )
+        print(
+            f"  Metrics: deterministic=enabled "
+            f"semantic={enabled_sem if enabled_sem else 'disabled'}"
+        )
+        print(
+            f"  Estimated LLM calls: generation={est_gen_calls}, "
+            f"semantic_eval={est_sem_capped} (uncapped_est={est_sem_uncapped}, "
+            f"run_cap={effective_settings.eval_max_calls_per_run})"
+        )
+        print(f"  Output destination: {output_dir}")
+        return 0
+
+    print(
+        "[LIVE-EVAL] Notice: --acknowledge-free-tier-eligibility and "
+        "DEV_MAX_DAILY_USD=0 are application-side safeguards, not a technical "
+        "guarantee against provider billing."
+    )
+    print(
+        f"  Estimated LLM calls: generation={est_gen_calls}, "
+        f"semantic_eval={est_sem_capped}"
+    )
+
+    eval_system = (
+        system_factory(effective_settings)
+        if system_factory is not None
+        else BaselineSystemAdapter(effective_settings, allow_live_api=True)
+    )
+    runner = EvaluationRunner(effective_settings, allow_live_api=True)
+    run_result = runner.run(
+        selected_dataset,
+        system=eval_system,
+        dataset_sha256=dataset_sha256,
+    )
+    det_report = evaluate_run(
+        run_result,
+        selected_dataset,
+        k=eff_top_k,
+    )
+
+    sem_report: SemanticEvaluationReport | None = None
+    if semantic_cfg is not None:
+        sem_eval = (
+            semantic_evaluator_factory(effective_settings)
+            if semantic_evaluator_factory is not None
+            else SemanticEvaluator(
+                effective_settings,
+                allow_live_api=True,
+                metric_config=semantic_cfg,
+            )
+        )
+        sem_report = sem_eval.evaluate(
+            run_result,
+            selected_dataset,
+            metric_config=semantic_cfg,
+        )
+
+    run_id = generate_run_id(
+        system_id=run_result.system_id,
+        split=run_result.split,
+        output_dir=output_dir,
+    )
+    git_sha, git_dirty = inspect_git_state(_REPO_ROOT)
+    metadata = build_run_metadata(
+        run_id=run_id,
+        run_result=run_result,
+        settings=effective_settings,
+        semantic_report=sem_report,
+        semantic_config=semantic_cfg,
+        git_commit_sha=git_sha,
+        git_dirty=git_dirty,
+    )
+    paths = write_evaluation_artifacts(
+        output_dir=output_dir,
+        run_id=run_id,
+        metadata=metadata,
+        run_result=run_result,
+        deterministic_report=det_report,
+        semantic_report=sem_report,
+    )
+    print(f"Artifacts written to: {paths.run_dir}")
+    print(f"Summary report: {paths.summary_md}")
+    return 0
+
+
+def main() -> int:
+    """CLI entrypoint for Phase 4E.1 evaluation."""
+    parser = argparse.ArgumentParser(
+        description="Run Phase 4E.1 baseline evaluation and generate reports."
+    )
+    parser.add_argument(
+        "--system",
+        default="baseline",
+        choices=["baseline"],
+        help="Evaluated system identifier (Phase 4E.1 supports 'baseline').",
+    )
+    parser.add_argument(
+        "--split",
+        default="dev",
+        choices=["dev", "test"],
+        help="Dataset split ('test' is blocked in Phase 4E.1).",
+    )
+    parser.add_argument(
+        "--max-questions",
+        type=int,
+        default=None,
+        help="Optional prefix limit on dataset questions.",
+    )
+    parser.add_argument(
+        "--question-id",
+        action="append",
+        default=None,
+        help="Specific question ID(s) to evaluate (repeatable or comma-separated).",
+    )
+    parser.add_argument(
+        "--top-k",
+        type=int,
+        default=None,
+        help="Global retrieval top-k override.",
+    )
+    parser.add_argument(
+        "--per-namespace-top-k",
+        type=int,
+        default=None,
+        help="Per-namespace retrieval top-k override (must be >= --top-k).",
+    )
+    parser.add_argument(
+        "--semantic",
+        action="store_true",
+        help="Enable Phase 4D RAGAS and LLM-as-a-Judge semantic metrics.",
+    )
+    parser.add_argument(
+        "--metrics",
+        default=None,
+        help="Comma-separated semantic metrics subset (requires --semantic).",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=_DEFAULT_OUTPUT_DIR,
+        help="Base directory for evaluation run artifacts.",
+    )
+    parser.add_argument(
+        "--live",
+        action="store_true",
+        help="Execute live Pinecone/Gemini API calls (defaults to offline dry-run).",
+    )
+    parser.add_argument(
+        "--acknowledge-free-tier-eligibility",
+        action="store_true",
+        help="Required with --live to acknowledge verified free-tier eligibility.",
+    )
+    args = parser.parse_args()
+
+    try:
+        return run_evaluate_cli(
+            system=args.system,
+            split=args.split,
+            max_questions=args.max_questions,
+            question_ids=args.question_id,
+            top_k=args.top_k,
+            per_namespace_top_k=args.per_namespace_top_k,
+            semantic=args.semantic,
+            metrics=args.metrics,
+            output_dir=args.output_dir,
+            live=args.live,
+            acknowledge_free_tier=args.acknowledge_free_tier_eligibility,
+        )
+    except (ValueError, EvaluationError, GatewayError, FileExistsError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

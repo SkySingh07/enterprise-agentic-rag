@@ -161,6 +161,23 @@ Separate semantic evaluation budgets in `.env`:
 - `EVAL_METRIC_TIMEOUT_SECONDS=30`
 - `EVAL_RUN_TIMEOUT_SECONDS=300`
 
+## Baseline Evaluation CLI & Reporting (Phase 4E.1)
+
+Phase 4E.1 adds `scripts/evaluate.py` and `src/evaluation/reporting.py` for offline dry-runs and reproducible baseline development-set evaluation:
+
+```powershell
+# Offline dry-run (default; no Pinecone, Gemini, or embedding calls)
+uv run --locked --extra ingest --extra eval python scripts/evaluate.py --system baseline --split dev --max-questions 3 --semantic
+
+# Live development-set run (requires explicit --live and free-tier acknowledgement)
+uv run --locked --extra ingest --extra eval python scripts/evaluate.py --system baseline --split dev --max-questions 3 --semantic --live --acknowledge-free-tier-eligibility
+```
+
+Artifacts are written atomically to `data/evaluation_runs/<run_id>/` (git-ignored by default):
+- `run_metadata.json`, `generation_results.json`, `deterministic_metrics.json`, `summary.md`, and `semantic_metrics.json` (only when `--semantic` is enabled).
+- **Data sensitivity:** Evaluation artifacts can contain questions, generated answers, reference answers, and retrieved document text; handle accordingly. No API keys, credentials, or complete environment variables are recorded.
+- **Safeguards:** `--acknowledge-free-tier-eligibility` and `DEV_MAX_DAILY_USD=0` are application-side safeguards and do not guarantee against provider billing. Held-out `--split test` execution is blocked in Phase 4E.1.
+
 ## Running Tests & Quality Checks
 
 Default test execution excludes `local_model` (model weight downloads) and `integration` (cloud API calls) tests:

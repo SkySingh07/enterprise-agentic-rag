@@ -1,0 +1,578 @@
+"""Phase 4E.1 reproducibility metadata, atomic artifact writer, and Markdown report."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import tempfile
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict
+
+from config.settings import Settings
+from src.evaluation.metric_models import (
+    AggregateMetricSummary,
+    CountMetricStats,
+    EvaluationMetricsReport,
+    LatencyStats,
+)
+from src.evaluation.models import DatasetSplit
+from src.evaluation.results import EvaluationRunResult, SystemId
+from src.evaluation.semantic_models import (
+    SemanticEvaluationReport,
+    SemanticMetricConfig,
+    SemanticMetricName,
+)
+
+_DATA_SENSITIVITY_NOTICE = (
+    "Evaluation artifacts may contain questions, generated answers, reference "
+    "answers, and retrieved document text; handle and share accordingly. No API "
+    "keys, credentials, authorization headers, or complete environment variables "
+    "are recorded."
+)
+
+
+class EvaluationRunMetadata(BaseModel):
+    """Secret-free reproducibility metadata for one evaluation run."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["1.0"] = "1.0"
+    run_id: str
+    started_at: datetime
+    completed_at: datetime
+    system_id: SystemId
+    split: DatasetSplit
+    dataset_sha256: str
+    corpus_name: str
+    source_hashes_sha256: dict[str, str]
+    git_commit_sha: str | None = None
+    git_dirty: bool | None = None
+    retrieval_config: dict[str, Any]
+    embedding_config: dict[str, Any]
+    generation_config: dict[str, Any]
+    semantic_config: dict[str, Any] | None = None
+    judge_config: dict[str, Any] | None = None
+    budget_settings: dict[str, Any]
+    selected_question_ids: tuple[str, ...]
+    attempted_count: int
+    completed_count: int
+    failed_count: int
+    unattempted_count: int
+    data_sensitivity_notice: str = _DATA_SENSITIVITY_NOTICE
+
+
+class EvaluationArtifactPaths(BaseModel):
+    """Paths to all artifacts written for a single evaluation run."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    run_dir: Path
+    run_metadata_json: Path
+    generation_results_json: Path
+    deterministic_metrics_json: Path
+    semantic_metrics_json: Path | None = None
+    summary_md: Path
+
+
+def generate_run_id(
+    *,
+    system_id: SystemId,
+    split: DatasetSplit,
+    output_dir: Path,
+    now: datetime | None = None,
+) -> str:
+    """Create a collision-free UTC run identifier not yet present in output_dir."""
+    ts = (now or datetime.now(UTC)).strftime("%Y%m%dT%H%M%SZ")
+    for _ in range(16):
+        suffix = uuid.uuid4().hex[:8]
+        candidate = f"{ts}_{system_id}_{split}_{suffix}"
+        if not (output_dir / candidate).exists():
+            return candidate
+    raise RuntimeError("Unable to allocate unique evaluation run directory")
+
+
+def inspect_git_state(repo_root: Path | None = None) -> tuple[str | None, bool | None]:
+    """Return (HEAD commit sha, is_dirty) if git is available, else (None, None)."""
+    cwd = str(repo_root) if repo_root is not None else None
+    try:
+        sha_proc = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if sha_proc.returncode != 0:
+            return None, None
+        commit_sha = sha_proc.stdout.strip() or None
+        status_proc = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        dirty = (
+            bool(status_proc.stdout.strip()) if status_proc.returncode == 0 else None
+        )
+        return commit_sha, dirty
+    except Exception:
+        return None, None
+
+
+def build_run_metadata(
+    *,
+    run_id: str,
+    run_result: EvaluationRunResult,
+    settings: Settings,
+    semantic_report: SemanticEvaluationReport | None = None,
+    semantic_config: SemanticMetricConfig | None = None,
+    embedding_revision: str | None = None,
+    git_commit_sha: str | None = None,
+    git_dirty: bool | None = None,
+) -> EvaluationRunMetadata:
+    """Construct secret-free reproducibility metadata for an evaluation run."""
+    snap = run_result.config_snapshot
+    sem_cfg_dict: dict[str, Any] | None = None
+    judge_cfg_dict: dict[str, Any] | None = None
+
+    if semantic_report is not None:
+        impls: dict[str, dict[str, str]] = {}
+        for q_eval in semantic_report.per_question:
+            for m_name, m_res in q_eval.metrics.items():
+                impls.setdefault(
+                    m_name,
+                    {"implementation": m_res.implementation, "version": m_res.version},
+                )
+        sem_cfg_dict = {
+            "enabled_metrics": (
+                semantic_config.model_dump() if semantic_config is not None else {}
+            ),
+            "implementations": impls,
+        }
+        judge_metrics = [
+            m
+            for m in ("judge_answer_correctness", "judge_answer_completeness")
+            if m in impls
+        ]
+        if judge_metrics:
+            first = impls[judge_metrics[0]]
+            judge_cfg_dict = {
+                "implementation": first["implementation"],
+                "version": first["version"],
+                "metrics": judge_metrics,
+            }
+
+    return EvaluationRunMetadata(
+        run_id=run_id,
+        started_at=run_result.started_at,
+        completed_at=semantic_report.completed_at
+        if semantic_report is not None
+        else run_result.completed_at,
+        system_id=run_result.system_id,
+        split=run_result.split,
+        dataset_sha256=run_result.dataset_sha256,
+        corpus_name=run_result.corpus_name,
+        source_hashes_sha256=dict(run_result.source_hashes_sha256),
+        git_commit_sha=git_commit_sha,
+        git_dirty=git_dirty,
+        retrieval_config={
+            "pinecone_index_name": snap.pinecone_index_name,
+            "namespaces": list(snap.namespaces),
+            "retrieval_per_namespace_top_k": snap.retrieval_per_namespace_top_k,
+            "retrieval_top_k": snap.retrieval_top_k,
+            "max_context_chars": snap.max_context_chars,
+        },
+        embedding_config={
+            "embedding_model_name": snap.embedding_model_name,
+            "embedding_dimension": snap.embedding_dimension,
+            "embedding_device": settings.embedding_device,
+            "resolved_revision": embedding_revision,
+        },
+        generation_config={
+            "llm_gateway_backend": snap.llm_gateway_backend,
+            "llm_provider": snap.llm_provider,
+            "llm_model": snap.llm_model,
+            "llm_temperature": snap.llm_temperature,
+            "llm_max_output_tokens": snap.llm_max_output_tokens,
+        },
+        semantic_config=sem_cfg_dict,
+        judge_config=judge_cfg_dict,
+        budget_settings={
+            "request_timeout_seconds": snap.request_timeout_seconds,
+            "max_llm_calls_per_query": snap.max_llm_calls_per_query,
+            "eval_max_calls_per_question": settings.eval_max_calls_per_question,
+            "eval_max_calls_per_run": settings.eval_max_calls_per_run,
+            "eval_metric_timeout_seconds": settings.eval_metric_timeout_seconds,
+            "eval_run_timeout_seconds": settings.eval_run_timeout_seconds,
+            "dev_max_daily_usd": settings.dev_max_daily_usd,
+            "allow_live_api": snap.allow_live_api,
+        },
+        selected_question_ids=tuple(r.question_id for r in run_result.records),
+        attempted_count=run_result.attempted_count,
+        completed_count=run_result.completed_count,
+        failed_count=run_result.failed_count,
+        unattempted_count=run_result.unattempted_count,
+    )
+
+
+def _fmt_float(value: float | None, digits: int = 4) -> str:
+    if value is None:
+        return "N/A"
+    return f"{value:.{digits}f}"
+
+
+def _fmt_int(value: int | None) -> str:
+    if value is None:
+        return "N/A"
+    return str(value)
+
+
+def _metric_row(label: str, summary: AggregateMetricSummary) -> str:
+    return (
+        f"| {label} | {_fmt_float(summary.mean)} | "
+        f"{summary.observed_count}/{summary.applicable_count} | "
+        f"{summary.missing_count} |"
+    )
+
+
+def _latency_row(label: str, stats: LatencyStats) -> str:
+    return (
+        f"| {label} | {_fmt_float(stats.mean_ms, 2)} | "
+        f"{_fmt_float(stats.p50_ms, 2)} | {_fmt_float(stats.p95_ms, 2)} | "
+        f"{stats.observed_count} | {stats.missing_count} |"
+    )
+
+
+def _count_row(label: str, stats: CountMetricStats) -> str:
+    return (
+        f"| {label} | {_fmt_int(stats.total)} | {_fmt_float(stats.mean, 2)} | "
+        f"{stats.observed_count} | {stats.missing_count} |"
+    )
+
+
+def render_markdown_summary(
+    *,
+    metadata: EvaluationRunMetadata,
+    run_result: EvaluationRunResult,
+    deterministic_report: EvaluationMetricsReport,
+    semantic_report: SemanticEvaluationReport | None = None,
+) -> str:
+    """Render human-readable Markdown report with explicit N/A handling."""
+    op = deterministic_report.operational
+    gen_cfg = metadata.generation_config
+    ret_cfg = metadata.retrieval_config
+    emb_cfg = metadata.embedding_config
+
+    lines: list[str] = [
+        f"# Evaluation Summary — `{metadata.run_id}`",
+        "",
+        (
+            "> [!IMPORTANT] **Development Benchmark Only** — These results are from "
+            f"the `{metadata.split}` split and must NOT be interpreted as held-out "
+            "test performance."
+        ),
+        "",
+        f"> [!NOTE] {metadata.data_sensitivity_notice}",
+        "",
+        "## 1. Run Configuration",
+        "",
+        "| Field | Value |",
+        "|---|---|",
+        f"| Run ID | `{metadata.run_id}` |",
+        f"| System | `{metadata.system_id}` |",
+        f"| Split | `{metadata.split}` |",
+        f"| Dataset SHA-256 | `{metadata.dataset_sha256}` |",
+        f"| Corpus | `{metadata.corpus_name}` |",
+        (
+            f"| Git Commit | `{metadata.git_commit_sha or 'N/A'}` "
+            f"(dirty={metadata.git_dirty}) |"
+        ),
+        (
+            f"| Generation Model | `{gen_cfg['llm_provider']}/{gen_cfg['llm_model']}` "
+            f"(backend=`{gen_cfg['llm_gateway_backend']}`, "
+            f"temp={gen_cfg['llm_temperature']}) |"
+        ),
+        (
+            f"| Embedding Model | `{emb_cfg['embedding_model_name']}` "
+            f"(dim={emb_cfg['embedding_dimension']}, "
+            f"rev=`{emb_cfg['resolved_revision'] or 'N/A'}`) |"
+        ),
+        (
+            f"| Retrieval | index=`{ret_cfg['pinecone_index_name']}`, "
+            f"top_k={ret_cfg['retrieval_top_k']}, "
+            f"per_ns_top_k={ret_cfg['retrieval_per_namespace_top_k']}, "
+            f"max_context_chars={ret_cfg['max_context_chars']} |"
+        ),
+        f"| Allow Live API | `{metadata.budget_settings['allow_live_api']}` |",
+        "",
+        "## 2. Dataset Coverage & Execution Outcomes",
+        "",
+        "| Metric | Value |",
+        "|---|---|",
+        f"| Total Dataset Questions | {op.total_dataset_questions} |",
+        f"| Selected Questions | {op.selected_questions} |",
+        f"| Attempted | {op.attempted_count} |",
+        f"| Completed | {op.completed_count} |",
+        f"| Failed | {op.failed_count} |",
+        f"| Unattempted | {op.unattempted_count} |",
+        (
+            f"| Dataset Execution Coverage | "
+            f"{_fmt_float(op.dataset_execution_coverage)} |"
+        ),
+        (
+            f"| Selected Execution Coverage | "
+            f"{_fmt_float(op.selected_execution_coverage)} |"
+        ),
+        f"| Attempt Failure Rate | {_fmt_float(op.attempt_failure_rate)} |",
+        "",
+        "## 3. Behavior Accuracy",
+        "",
+        (
+            f"- **Strict Behavior Accuracy:** "
+            f"`{_fmt_float(deterministic_report.strict_behavior_accuracy)}`"
+        ),
+        (
+            f"- **Binary Answer vs Abstention Accuracy:** "
+            f"`{_fmt_float(deterministic_report.binary_answer_vs_abstention_accuracy)}`"
+        ),
+        "",
+        "| Category | Total | Strict Accuracy | Binary Accuracy |",
+        "|---|---:|---:|---:|",
+    ]
+    for cat, summary in deterministic_report.per_category_behavior.items():
+        lines.append(
+            f"| `{cat}` | {summary.total_count} | "
+            f"{_fmt_float(summary.strict_accuracy)} | "
+            f"{_fmt_float(summary.binary_accuracy)} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## 4. Retrieval & Evidence Metrics",
+            "",
+            "| Metric | Mean | Observed / Applicable | Missing |",
+            "|---|---:|---:|---:|",
+            _metric_row(
+                f"Document Precision@{deterministic_report.k}",
+                deterministic_report.doc_precision_at_k,
+            ),
+            _metric_row(
+                f"Document Recall@{deterministic_report.k}",
+                deterministic_report.doc_recall_at_k,
+            ),
+            _metric_row(
+                "Retrieved Evidence Recall",
+                deterministic_report.retrieved_evidence_recall,
+            ),
+            _metric_row(
+                "Retrieved Evidence Coverage",
+                deterministic_report.retrieved_evidence_coverage,
+            ),
+            _metric_row(
+                "Supplied Evidence Recall",
+                deterministic_report.supplied_evidence_recall,
+            ),
+            _metric_row(
+                "Supplied Evidence Coverage",
+                deterministic_report.supplied_evidence_coverage,
+            ),
+            "",
+            "## 5. Citation Metrics",
+            "",
+            "| Metric | Mean | Observed / Applicable | Missing |",
+            "|---|---:|---:|---:|",
+            _metric_row("Citation Validity", deterministic_report.citation_validity),
+            _metric_row(
+                "Citation Document Relevance",
+                deterministic_report.citation_document_relevance,
+            ),
+            _metric_row(
+                "Citation Evidence Overlap",
+                deterministic_report.citation_evidence_overlap,
+            ),
+            "",
+            "## 6. Semantic Metrics (RAGAS & LLM-as-a-Judge)",
+            "",
+        ]
+    )
+
+    if semantic_report is None:
+        lines.append("Semantic evaluation was not requested (`N/A`).")
+    else:
+        lines.extend(
+            [
+                "| Metric | Mean | Observed / Applicable | Missing | Coverage |",
+                "|---|---:|---:|---:|---:|",
+            ]
+        )
+        ordered_sem: tuple[SemanticMetricName, ...] = (
+            "ragas_faithfulness",
+            "ragas_answer_relevancy",
+            "ragas_context_precision",
+            "ragas_context_recall",
+            "judge_answer_correctness",
+            "judge_answer_completeness",
+        )
+        for m_name in ordered_sem:
+            agg = semantic_report.aggregates[m_name]
+            lines.append(
+                f"| `{m_name}` | {_fmt_float(agg.mean)} | "
+                f"{agg.observed_count}/{agg.applicable_count} | "
+                f"{agg.missing_count} | {_fmt_float(agg.evaluation_coverage)} |"
+            )
+
+    eval_calls_str = (
+        str(semantic_report.total_llm_calls) if semantic_report is not None else "N/A"
+    )
+    eval_tok = (
+        semantic_report.total_token_usage if semantic_report is not None else None
+    )
+    eval_tok_str = _fmt_int(eval_tok.total_tokens) if eval_tok is not None else "N/A"
+
+    lines.extend(
+        [
+            "",
+            "## 7. Latency, Token Consumption & Separate LLM Call Accounting",
+            "",
+            "| Latency Stage | Mean (ms) | p50 (ms) | p95 (ms) | Observed | Missing |",
+            "|---|---:|---:|---:|---:|---:|",
+            _latency_row("Retrieval", op.retrieval_latency),
+            _latency_row("Generation", op.generation_latency),
+            _latency_row("Total", op.total_latency),
+            "",
+            "| Usage Metric | Total | Mean | Observed | Missing |",
+            "|---|---:|---:|---:|---:|",
+            _count_row("Generation Prompt Tokens", op.prompt_tokens),
+            _count_row("Generation Completion Tokens", op.completion_tokens),
+            _count_row("Generation Total Tokens", op.total_tokens),
+            _count_row("Generation LLM Calls", op.llm_calls),
+            (
+                f"| Semantic Evaluation LLM Calls | {eval_calls_str} | N/A | "
+                f"{'1' if semantic_report is not None else '0'} | "
+                f"{'0' if semantic_report is not None else '1'} |"
+            ),
+            (
+                f"| Semantic Evaluation Total Tokens | {eval_tok_str} | N/A | "
+                f"{'1' if eval_tok is not None else '0'} | "
+                f"{'0' if eval_tok is not None else '1'} |"
+            ),
+            "",
+            "## 8. Failure Categories, Missing Metrics & Limitations",
+            "",
+        ]
+    )
+
+    if op.failure_category_breakdown:
+        lines.append("### Failure Category Breakdown")
+        lines.append("")
+        for cat, cnt in op.failure_category_breakdown.items():
+            lines.append(f"- `{cat}`: {cnt}")
+        lines.append("")
+    else:
+        lines.append("- **Failure Categories:** None recorded.")
+        lines.append("")
+
+    unattempted_reasons = sorted(
+        {
+            r.failure_category
+            for r in run_result.records
+            if r.status == "unattempted" and r.failure_category is not None
+        }
+    )
+    if unattempted_reasons:
+        lines.append(
+            f"- **Early Termination Reasons:** {', '.join(unattempted_reasons)}"
+        )
+    if semantic_report is not None and (
+        semantic_report.budget_exhausted or semantic_report.rate_limit_halted
+    ):
+        lines.append(
+            "- **Semantic Evaluation Halts:** "
+            f"budget_exhausted={semantic_report.budget_exhausted}, "
+            f"rate_limit_halted={semantic_report.rate_limit_halted}"
+        )
+    lines.extend(
+        [
+            "- **Unavailable Metrics Policy:** Missing or non-applicable metrics are "
+            "reported as `N/A` and never coerced to `0`.",
+            "- **Scope Limitation:** Results reflect the development split only and "
+            "must not be used to claim held-out generalization.",
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def _atomic_write_text(target: Path, content: str) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.",
+        suffix=".tmp",
+        dir=str(target.parent),
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, target)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def write_evaluation_artifacts(
+    *,
+    output_dir: Path,
+    run_id: str,
+    metadata: EvaluationRunMetadata,
+    run_result: EvaluationRunResult,
+    deterministic_report: EvaluationMetricsReport,
+    semantic_report: SemanticEvaluationReport | None = None,
+) -> EvaluationArtifactPaths:
+    """Atomically write structured JSON and Markdown artifacts for one run."""
+    run_dir = output_dir / run_id
+    if run_dir.exists():
+        raise FileExistsError(f"Evaluation run directory already exists: {run_dir}")
+    run_dir.mkdir(parents=True, exist_ok=False)
+
+    meta_path = run_dir / "run_metadata.json"
+    gen_path = run_dir / "generation_results.json"
+    det_path = run_dir / "deterministic_metrics.json"
+    sem_path = (
+        run_dir / "semantic_metrics.json" if semantic_report is not None else None
+    )
+    summary_path = run_dir / "summary.md"
+
+    _atomic_write_text(meta_path, metadata.model_dump_json(indent=2) + "\n")
+    _atomic_write_text(gen_path, run_result.model_dump_json(indent=2) + "\n")
+    _atomic_write_text(det_path, deterministic_report.model_dump_json(indent=2) + "\n")
+    if semantic_report is not None and sem_path is not None:
+        _atomic_write_text(sem_path, semantic_report.model_dump_json(indent=2) + "\n")
+
+    md = render_markdown_summary(
+        metadata=metadata,
+        run_result=run_result,
+        deterministic_report=deterministic_report,
+        semantic_report=semantic_report,
+    )
+    _atomic_write_text(summary_path, md)
+
+    return EvaluationArtifactPaths(
+        run_dir=run_dir,
+        run_metadata_json=meta_path,
+        generation_results_json=gen_path,
+        deterministic_metrics_json=det_path,
+        semantic_metrics_json=sem_path,
+        summary_md=summary_path,
+    )
