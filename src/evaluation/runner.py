@@ -105,6 +105,50 @@ class BaselineSystemAdapter:
         result = self._service.ask(question)
         return _map_baseline_result(result)
 
+    def consume_last_partial_telemetry(
+        self,
+    ) -> (
+        tuple[
+            tuple[EvaluatedChunkRecord, ...],
+            float | None,
+            int | None,
+        ]
+        | None
+    ):
+        """Extract partial retrieval/call telemetry after a failed ask() call."""
+        consume = getattr(self._service, "consume_last_partial_telemetry", None)
+        if not callable(consume):
+            return None
+        partial = consume()
+        if partial is None:
+            return None
+        chunks: tuple[EvaluatedChunkRecord, ...] = ()
+        retrieval_ms: float | None = None
+        if partial.retrieval_result is not None:
+            retrieval_ms = partial.retrieval_result.duration_ms
+            chunks = tuple(
+                EvaluatedChunkRecord(
+                    vector_id=ch.vector_id,
+                    namespace=ch.namespace,
+                    document_id=ch.document_id,
+                    domain=ch.domain,
+                    title=ch.title,
+                    source_url=ch.source_url,
+                    source_version=ch.source_version,
+                    page_number=ch.page_number,
+                    chunk_index=ch.chunk_index,
+                    segment_index=ch.segment_index,
+                    char_start=ch.char_start,
+                    char_end=ch.char_end,
+                    content_hash_sha256=ch.content_hash_sha256,
+                    score=ch.score,
+                    text=ch.text,
+                    supplied_to_llm=False,
+                )
+                for ch in partial.retrieval_result.chunks
+            )
+        return chunks, retrieval_ms, partial.llm_calls_attempted
+
 
 def _classify_exception(
     exc: Exception,
@@ -207,6 +251,7 @@ class EvaluationRunner:
         system: EvaluatedSystem,
         max_questions: int | None = None,
         dataset_sha256: str | None = None,
+        total_dataset_questions: int | None = None,
     ) -> EvaluationRunResult:
         """Execute selected development questions and record all outcomes."""
         if dataset.split == "test":
@@ -280,6 +325,14 @@ class EvaluationRunner:
             except Exception as exc:
                 failed_count += 1
                 status, category, diag, should_halt = _classify_exception(exc)
+                partial_chunks: tuple[EvaluatedChunkRecord, ...] = ()
+                partial_ret_ms: float | None = None
+                partial_calls: int | None = None
+                consume = getattr(system, "consume_last_partial_telemetry", None)
+                if callable(consume):
+                    partial = consume()
+                    if partial is not None:
+                        partial_chunks, partial_ret_ms, partial_calls = partial
                 records.append(
                     QuestionEvaluationRecord(
                         question_id=q.question_id,
@@ -287,6 +340,9 @@ class EvaluationRunner:
                         system_id=system.system_id,
                         split=dataset.split,
                         status=status,
+                        retrieved_chunks=partial_chunks,
+                        retrieval_latency_ms=partial_ret_ms,
+                        llm_calls_used=partial_calls,
                         failure_category=category,
                         failure_diagnostic=diag,
                     )
@@ -320,7 +376,11 @@ class EvaluationRunner:
             ),
             started_at=started_at,
             completed_at=completed_at,
-            total_dataset_questions=len(dataset.questions),
+            total_dataset_questions=(
+                total_dataset_questions
+                if total_dataset_questions is not None
+                else len(dataset.questions)
+            ),
             attempted_count=attempted_count,
             completed_count=completed_count,
             failed_count=failed_count,

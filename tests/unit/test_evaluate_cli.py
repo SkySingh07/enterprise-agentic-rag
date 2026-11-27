@@ -223,3 +223,214 @@ def test_deterministic_only_and_semantic_generate_once_with_budget_cap(
     q1_m = sem_payload["per_question"][0]["metrics"]
     assert q1_m["ragas_faithfulness"]["status"] == "succeeded"
     assert q1_m["judge_answer_correctness"]["status"] == "budget_exhausted"
+
+    # 3) Single-question selection preserves full dataset size (15) & coverage (1/15).
+    det_meta = json.loads(
+        (det_dirs[0] / "run_metadata.json").read_text(encoding="utf-8")
+    )
+    det_report = json.loads(
+        (det_dirs[0] / "deterministic_metrics.json").read_text(encoding="utf-8")
+    )
+    assert det_report["operational"]["total_dataset_questions"] == 15
+    assert det_report["operational"]["selected_questions"] == 1
+    assert det_report["operational"]["dataset_execution_coverage"] == pytest.approx(
+        1.0 / 15.0
+    )
+    assert det_meta["selected_question_ids"] == ["dev-001"]
+
+
+def test_warmup_outside_deadline_reuse_and_dry_run_laziness(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Verify dry-run is lazy, while live warms up once and reuses model instances."""
+    import scripts.evaluate as eval_mod
+
+    def _boom(_settings: Settings) -> Any:
+        raise AssertionError("Dry-run must not warm up local models")
+
+    monkeypatch.setattr(eval_mod, "_warm_up_local_models", _boom)
+    settings = Settings(_env_file=None)
+    assert (
+        run_evaluate_cli(
+            question_ids=["dev-001"],
+            output_dir=tmp_path / "dry",
+            live=False,
+            settings=settings,
+        )
+        == 0
+    )
+
+    fake_tok = object()
+    fake_emb = object()
+    timeline: list[str] = []
+
+    def _fake_warmup(_settings: Settings) -> tuple[Any, Any, str | None, float]:
+        timeline.append("warmup")
+        return fake_tok, fake_emb, "a" * 40, 123.45
+
+    class _RecordingSystem:
+        system_id = "system_a_baseline"
+
+        def evaluate_question(self, question: str) -> SystemEvaluationOutput:
+            timeline.append("evaluate_question")
+            return _CountingFakeSystem().evaluate_question(question)
+
+    rc = run_evaluate_cli(
+        question_ids=["dev-001"],
+        output_dir=tmp_path / "warm",
+        live=True,
+        acknowledge_free_tier=True,
+        settings=settings,
+        warmup_fn=_fake_warmup,
+        system_factory=lambda _s: _RecordingSystem(),
+    )
+    assert rc == 0
+    assert timeline == ["warmup", "evaluate_question"]
+    run_dir = next((tmp_path / "warm").iterdir())
+    meta = json.loads((run_dir / "run_metadata.json").read_text(encoding="utf-8"))
+    assert meta["warmup_duration_ms"] == pytest.approx(123.45)
+    assert meta["embedding_config"]["resolved_revision"] == "a" * 40
+    summary = (run_dir / "summary.md").read_text(encoding="utf-8")
+    assert "123.45 ms" in summary
+    assert "warmed model execution" in summary
+
+    # Verify _build_warmed_baseline_system reuses the exact tokenizer & embedder.
+    warmed_adapter = eval_mod._build_warmed_baseline_system(
+        settings, tokenizer=fake_tok, embedder=fake_emb
+    )
+    assert warmed_adapter._service._retriever._tokenizer is fake_tok
+    assert warmed_adapter._service._retriever._embedder is fake_emb
+
+
+def test_partial_telemetry_preserved_on_timeout_and_semantic_halted_on_rate_limit(
+    tmp_path: Path,
+) -> None:
+    """Verify partial telemetry on timeout and semantic halt on 429/auth."""
+    from src.baseline.naive_rag import BaselineRAGService
+    from src.evaluation.runner import BaselineSystemAdapter, EvaluationRunner
+    from src.gateway.models import (
+        GatewayAuthError,
+        GatewayRateLimitError,
+        GatewayTimeoutError,
+    )
+    from src.retrieval.models import RetrievalResult, RetrievedChunk
+
+    settings = Settings(_env_file=None)
+    chunk = RetrievedChunk(
+        vector_id="v1",
+        namespace="ns-kubernetes",
+        document_id="k8s-pods",
+        domain="kubernetes",
+        title="Pods",
+        source_url="https://kubernetes.io/docs/concepts/workloads/pods/",
+        chunk_index=0,
+        segment_index=0,
+        char_start=0,
+        char_end=39,
+        content_hash_sha256="c" * 64,
+        ingestion_fingerprint="d" * 64,
+        score=0.91,
+        text="Pods are the smallest deployable units.",
+    )
+    ret_res = RetrievalResult(
+        query="What is a Pod?",
+        namespaces_queried=("ns-kubernetes",),
+        per_namespace_top_k=5,
+        top_k=5,
+        per_namespace_counts={"ns-kubernetes": 1},
+        chunks=(chunk,),
+        duration_ms=42.5,
+    )
+
+    class _FakeRetriever:
+        def retrieve(self, *args: Any, **kwargs: Any) -> RetrievalResult:
+            return ret_res
+
+    class _FakeGateway:
+        def __init__(self, exc: Exception) -> None:
+            self.calls_used = 0
+            self._exc = exc
+
+        def reset_budget(self) -> None:
+            self.calls_used = 0
+
+        def create_chat_completion(self, *args: Any, **kwargs: Any) -> Any:
+            self.calls_used += 1
+            raise self._exc
+
+    class _FakeGenerator:
+        def __init__(self, gw: _FakeGateway) -> None:
+            self._gw = gw
+
+        def generate(self, *args: Any, **kwargs: Any) -> Any:
+            return self._gw.create_chat_completion()
+
+    # 1) Generation timeout preserves retrieval latency, chunks, & attempted call=1.
+    gw_timeout = _FakeGateway(GatewayTimeoutError("timed out"))
+    svc_timeout = BaselineRAGService(
+        settings,
+        retriever=_FakeRetriever(),  # type: ignore[arg-type]
+        gateway_client=gw_timeout,  # type: ignore[arg-type]
+        generator=_FakeGenerator(gw_timeout),  # type: ignore[arg-type]
+    )
+    adapter = BaselineSystemAdapter(settings, service=svc_timeout)
+    from src.evaluation import load_evaluation_dataset
+
+    dev_path = (
+        Path(__file__).resolve().parents[2]
+        / "data"
+        / "evaluation"
+        / "dev_questions.json"
+    )
+    ds = load_evaluation_dataset(dev_path)
+    sub_ds = ds.model_copy(update={"questions": (ds.questions[0],)})
+    run_res = EvaluationRunner(settings, allow_live_api=False).run(
+        sub_ds,
+        system=adapter,
+        total_dataset_questions=len(ds.questions),
+    )
+    rec = run_res.records[0]
+    assert rec.status == "timeout_error"
+    assert rec.retrieval_latency_ms == pytest.approx(42.5)
+    assert len(rec.retrieved_chunks) == 1
+    assert rec.llm_calls_used == 1
+    assert rec.generation_latency_ms is None
+
+    # 2) Generation 429 or auth failure skips semantic evaluation completely.
+    for exc_obj, expected_reason in (
+        (GatewayRateLimitError("429"), "halted_after_generation_rate_limit"),
+        (GatewayAuthError("401"), "halted_after_generation_auth_failure"),
+    ):
+        gw_err = _FakeGateway(exc_obj)
+        svc_err = BaselineRAGService(
+            settings,
+            retriever=_FakeRetriever(),  # type: ignore[arg-type]
+            gateway_client=gw_err,  # type: ignore[arg-type]
+            generator=_FakeGenerator(gw_err),  # type: ignore[arg-type]
+        )
+        sem_called = False
+
+        def _sem_should_not_run(_s: Settings) -> Any:
+            nonlocal sem_called
+            sem_called = True
+            raise AssertionError("Semantic evaluator must not run after halt")
+
+        out_sub = tmp_path / expected_reason
+        rc = run_evaluate_cli(
+            question_ids=["dev-001"],
+            semantic=True,
+            output_dir=out_sub,
+            live=True,
+            acknowledge_free_tier=True,
+            settings=settings,
+            warmup_fn=lambda _s: (object(), object(), "b" * 40, 5.0),
+            system_factory=lambda _s, a=svc_err: BaselineSystemAdapter(_s, service=a),
+            semantic_evaluator_factory=_sem_should_not_run,
+        )
+        assert rc == 0
+        assert sem_called is False
+        run_dir = next(out_sub.iterdir())
+        assert not (run_dir / "semantic_metrics.json").exists()
+        meta = json.loads((run_dir / "run_metadata.json").read_text(encoding="utf-8"))
+        assert meta["semantic_skipped_reason"] == expected_reason

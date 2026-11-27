@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 
 from config.settings import Settings
 from src.baseline.generator import BaselineGenerator
@@ -17,9 +18,18 @@ from src.gateway.models import GatewayTimeoutError
 from src.ingestion.embedder import SentenceTransformerEmbedder
 from src.ingestion.tokenizer import HuggingFaceFastTokenizer
 from src.logging import get_logger
+from src.retrieval.models import RetrievalResult
 from src.retrieval.retriever import PineconeRetriever
 
 logger = get_logger(__name__)
+
+
+@dataclass(frozen=True)
+class BaselinePartialTelemetry:
+    """Partial-stage telemetry captured even when a later stage fails."""
+
+    retrieval_result: RetrievalResult | None = None
+    llm_calls_attempted: int = 0
 
 
 class BaselineRAGService:
@@ -68,6 +78,13 @@ class BaselineRAGService:
             allow_live_api=allow_live_api,
             clock=clock,
         )
+        self._last_partial_telemetry: BaselinePartialTelemetry | None = None
+
+    def consume_last_partial_telemetry(self) -> BaselinePartialTelemetry | None:
+        """Return and clear partial telemetry from the most recent ask() call."""
+        telemetry = self._last_partial_telemetry
+        self._last_partial_telemetry = None
+        return telemetry
 
     def ask(
         self,
@@ -92,26 +109,34 @@ class BaselineRAGService:
             raise ValueError("timeout_seconds must be positive")
 
         self._gateway.reset_budget()
+        self._last_partial_telemetry = None
         start_time = self._clock()
         deadline = start_time + effective_timeout
+        retrieval_result: RetrievalResult | None = None
 
-        retrieval_result = self._retriever.retrieve(
-            normalized_question,
-            namespaces=namespaces,
-            per_namespace_top_k=per_namespace_top_k,
-            top_k=top_k,
-            deadline=deadline,
-        )
-
-        if self._clock() > deadline:
-            raise GatewayTimeoutError(
-                "Request deadline exceeded after retrieval before generation"
+        try:
+            retrieval_result = self._retriever.retrieve(
+                normalized_question,
+                namespaces=namespaces,
+                per_namespace_top_k=per_namespace_top_k,
+                top_k=top_k,
+                deadline=deadline,
             )
 
-        answer_result = self._generator.generate(
-            retrieval_result,
-            deadline=deadline,
-        )
+            if self._clock() > deadline:
+                raise GatewayTimeoutError(
+                    "Request deadline exceeded after retrieval before generation"
+                )
+
+            answer_result = self._generator.generate(
+                retrieval_result,
+                deadline=deadline,
+            )
+        finally:
+            self._last_partial_telemetry = BaselinePartialTelemetry(
+                retrieval_result=retrieval_result,
+                llm_calls_attempted=self._gateway.calls_used,
+            )
 
         total_ms = round(max(0.0, self._clock() - start_time) * 1000.0, 2)
         logger.info(

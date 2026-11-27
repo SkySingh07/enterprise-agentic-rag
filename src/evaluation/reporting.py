@@ -57,6 +57,8 @@ class EvaluationRunMetadata(BaseModel):
     semantic_config: dict[str, Any] | None = None
     judge_config: dict[str, Any] | None = None
     budget_settings: dict[str, Any]
+    warmup_duration_ms: float | None = None
+    semantic_skipped_reason: str | None = None
     selected_question_ids: tuple[str, ...]
     attempted_count: int
     completed_count: int
@@ -134,6 +136,8 @@ def build_run_metadata(
     semantic_report: SemanticEvaluationReport | None = None,
     semantic_config: SemanticMetricConfig | None = None,
     embedding_revision: str | None = None,
+    warmup_duration_ms: float | None = None,
+    semantic_skipped_reason: str | None = None,
     git_commit_sha: str | None = None,
     git_dirty: bool | None = None,
 ) -> EvaluationRunMetadata:
@@ -214,6 +218,8 @@ def build_run_metadata(
             "dev_max_daily_usd": settings.dev_max_daily_usd,
             "allow_live_api": snap.allow_live_api,
         },
+        warmup_duration_ms=warmup_duration_ms,
+        semantic_skipped_reason=semantic_skipped_reason,
         selected_question_ids=tuple(r.question_id for r in run_result.records),
         attempted_count=run_result.attempted_count,
         completed_count=run_result.completed_count,
@@ -304,6 +310,7 @@ def render_markdown_summary(
             f"(dim={emb_cfg['embedding_dimension']}, "
             f"rev=`{emb_cfg['resolved_revision'] or 'N/A'}`) |"
         ),
+        (f"| Local Model Warm-Up | {_fmt_float(metadata.warmup_duration_ms, 2)} ms |"),
         (
             f"| Retrieval | index=`{ret_cfg['pinecone_index_name']}`, "
             f"top_k={ret_cfg['retrieval_top_k']}, "
@@ -405,7 +412,13 @@ def render_markdown_summary(
     )
 
     if semantic_report is None:
-        lines.append("Semantic evaluation was not requested (`N/A`).")
+        if metadata.semantic_skipped_reason:
+            lines.append(
+                "Semantic evaluation was skipped "
+                f"(`{metadata.semantic_skipped_reason}`)."
+            )
+        else:
+            lines.append("Semantic evaluation was not requested (`N/A`).")
     else:
         lines.extend(
             [
@@ -501,10 +514,19 @@ def render_markdown_summary(
         )
     lines.extend(
         [
-            "- **Unavailable Metrics Policy:** Missing or non-applicable metrics are "
-            "reported as `N/A` and never coerced to `0`.",
-            "- **Scope Limitation:** Results reflect the development split only and "
-            "must not be used to claim held-out generalization.",
+            (
+                "- **Warm-Up vs Request Latency:** When warm-up is reported, "
+                "per-question request latencies reflect warmed model execution and "
+                "cold-start initialization is reported separately."
+            ),
+            (
+                "- **Unavailable Metrics Policy:** Missing or non-applicable metrics "
+                "are reported as `N/A` and never coerced to `0`."
+            ),
+            (
+                "- **Scope Limitation:** Results reflect the development split only "
+                "and must not be used to claim held-out generalization."
+            ),
             "",
         ]
     )

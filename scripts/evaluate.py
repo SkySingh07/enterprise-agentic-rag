@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 import sys
+import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
@@ -172,6 +174,68 @@ def _validate_zero_cost_safeguards(
         )
 
 
+def _warm_up_local_models(
+    settings: Settings,
+) -> tuple[Any, Any, str | None, float]:
+    """Initialize local tokenizer and embedding model once outside request deadlines."""
+    from src.ingestion.embedder import SentenceTransformerEmbedder
+    from src.ingestion.tokenizer import HuggingFaceFastTokenizer
+    from src.retrieval.retriever import embed_query
+
+    t0 = time.monotonic()
+    tokenizer = HuggingFaceFastTokenizer(
+        model_name=settings.embedding_model_name,
+        allow_download=False,
+    )
+    embedder = SentenceTransformerEmbedder(
+        model_name=settings.embedding_model_name,
+        allow_download=False,
+    )
+    tokenizer.inspect_capabilities()
+    emb_caps = embedder.inspect_capabilities()
+    embed_query(
+        "warmup",
+        settings=settings,
+        tokenizer=tokenizer,
+        embedder=embedder,
+    )
+    warmup_ms = round(max(0.0, time.monotonic() - t0) * 1000.0, 2)
+    return tokenizer, embedder, emb_caps.resolved_revision, warmup_ms
+
+
+def _generation_halted_reason(run_result: Any) -> str | None:
+    """Return halt reason if generation hit rate-limit or auth failure."""
+    for rec in run_result.records:
+        if rec.status == "rate_limit_error":
+            return "halted_after_generation_rate_limit"
+        if rec.failure_category == "gateway_auth_or_config":
+            return "halted_after_generation_auth_failure"
+    return None
+
+
+def _build_warmed_baseline_system(
+    settings: Settings,
+    *,
+    tokenizer: Any,
+    embedder: Any,
+) -> BaselineSystemAdapter:
+    from src.baseline.naive_rag import BaselineRAGService
+    from src.retrieval.retriever import PineconeRetriever
+
+    retriever = PineconeRetriever(
+        settings,
+        tokenizer=tokenizer,
+        embedder=embedder,
+        allow_live_api=True,
+    )
+    service = BaselineRAGService(
+        settings,
+        retriever=retriever,
+        allow_live_api=True,
+    )
+    return BaselineSystemAdapter(settings, service=service, allow_live_api=True)
+
+
 def run_evaluate_cli(
     *,
     system: str = "baseline",
@@ -189,6 +253,7 @@ def run_evaluate_cli(
     dataset_path: Path | None = None,
     system_factory: Callable[[Settings], EvaluatedSystem] | None = None,
     semantic_evaluator_factory: Callable[[Settings], SemanticEvaluator] | None = None,
+    warmup_fn: Callable[[Settings], tuple[Any, Any, str | None, float]] | None = None,
 ) -> int:
     """Execute Phase 4E.1 offline dry-run or live baseline evaluation."""
     if system != "baseline":
@@ -288,16 +353,40 @@ def run_evaluate_cli(
         f"semantic_eval={est_sem_capped}"
     )
 
+    warmup_ms: float | None = None
+    embedding_revision: str | None = None
+    tokenizer: Any = None
+    embedder: Any = None
+    if warmup_fn is not None:
+        tokenizer, embedder, embedding_revision, warmup_ms = warmup_fn(
+            effective_settings
+        )
+    elif system_factory is None:
+        tokenizer, embedder, embedding_revision, warmup_ms = _warm_up_local_models(
+            effective_settings
+        )
+
+    if warmup_ms is not None:
+        print(
+            f"  Local model warm-up: {warmup_ms:.2f} ms "
+            f"(embedding_revision={embedding_revision or 'N/A'})"
+        )
+
     eval_system = (
         system_factory(effective_settings)
         if system_factory is not None
-        else BaselineSystemAdapter(effective_settings, allow_live_api=True)
+        else _build_warmed_baseline_system(
+            effective_settings,
+            tokenizer=tokenizer,
+            embedder=embedder,
+        )
     )
     runner = EvaluationRunner(effective_settings, allow_live_api=True)
     run_result = runner.run(
         selected_dataset,
         system=eval_system,
         dataset_sha256=dataset_sha256,
+        total_dataset_questions=len(full_dataset.questions),
     )
     det_report = evaluate_run(
         run_result,
@@ -306,21 +395,44 @@ def run_evaluate_cli(
     )
 
     sem_report: SemanticEvaluationReport | None = None
+    sem_skipped_reason: str | None = None
     if semantic_cfg is not None:
-        sem_eval = (
-            semantic_evaluator_factory(effective_settings)
-            if semantic_evaluator_factory is not None
-            else SemanticEvaluator(
-                effective_settings,
-                allow_live_api=True,
+        gen_halt = _generation_halted_reason(run_result)
+        if gen_halt is not None:
+            sem_skipped_reason = gen_halt
+            print(f"  Semantic evaluation skipped: {gen_halt}")
+        else:
+            if semantic_evaluator_factory is not None:
+                sem_eval = semantic_evaluator_factory(effective_settings)
+            else:
+                from src.evaluation.ragas_adapter import (
+                    BudgetedEvalGateway,
+                    RagasMetricRunner,
+                )
+
+                eval_gw = BudgetedEvalGateway(
+                    effective_settings,
+                    allow_live_api=True,
+                )
+                ragas_runner = RagasMetricRunner(
+                    effective_settings,
+                    eval_gateway=eval_gw,
+                    tokenizer=tokenizer,
+                    embedder=embedder,
+                    answer_relevancy_strictness=semantic_cfg.answer_relevancy_strictness,
+                )
+                sem_eval = SemanticEvaluator(
+                    effective_settings,
+                    eval_gateway=eval_gw,
+                    ragas_runner=ragas_runner,
+                    allow_live_api=True,
+                    metric_config=semantic_cfg,
+                )
+            sem_report = sem_eval.evaluate(
+                run_result,
+                selected_dataset,
                 metric_config=semantic_cfg,
             )
-        )
-        sem_report = sem_eval.evaluate(
-            run_result,
-            selected_dataset,
-            metric_config=semantic_cfg,
-        )
 
     run_id = generate_run_id(
         system_id=run_result.system_id,
@@ -334,6 +446,9 @@ def run_evaluate_cli(
         settings=effective_settings,
         semantic_report=sem_report,
         semantic_config=semantic_cfg,
+        embedding_revision=embedding_revision,
+        warmup_duration_ms=warmup_ms,
+        semantic_skipped_reason=sem_skipped_reason,
         git_commit_sha=git_sha,
         git_dirty=git_dirty,
     )
