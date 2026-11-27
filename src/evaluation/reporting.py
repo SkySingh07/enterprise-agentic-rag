@@ -214,7 +214,9 @@ def build_run_metadata(
             "eval_max_calls_per_question": settings.eval_max_calls_per_question,
             "eval_max_calls_per_run": settings.eval_max_calls_per_run,
             "eval_metric_timeout_seconds": settings.eval_metric_timeout_seconds,
+            "eval_call_timeout_seconds": settings.eval_call_timeout_seconds,
             "eval_run_timeout_seconds": settings.eval_run_timeout_seconds,
+            "eval_requests_per_minute": settings.eval_requests_per_minute,
             "dev_max_daily_usd": settings.dev_max_daily_usd,
             "allow_live_api": snap.allow_live_api,
         },
@@ -318,6 +320,13 @@ def render_markdown_summary(
             f"max_context_chars={ret_cfg['max_context_chars']} |"
         ),
         f"| Allow Live API | `{metadata.budget_settings['allow_live_api']}` |",
+        (
+            "| Semantic Deadlines & Pacing | "
+            f"metric={metadata.budget_settings['eval_metric_timeout_seconds']}s, "
+            f"call={metadata.budget_settings['eval_call_timeout_seconds']}s, "
+            f"run={metadata.budget_settings['eval_run_timeout_seconds']}s, "
+            f"pacing={metadata.budget_settings['eval_requests_per_minute']} RPM |"
+        ),
         "",
         "## 2. Dataset Coverage & Execution Outcomes",
         "",
@@ -518,6 +527,12 @@ def render_markdown_summary(
                 "- **Warm-Up vs Request Latency:** When warm-up is reported, "
                 "per-question request latencies reflect warmed model execution and "
                 "cold-start initialization is reported separately."
+            ),
+            (
+                "- **Async Worker Cancellation:** When a RAGAS metric times out, "
+                "queued worker threads are blocked before submission, though an "
+                "already-submitted synchronous HTTP call cannot necessarily be "
+                "interrupted mid-flight."
             ),
             (
                 "- **Unavailable Metrics Policy:** Missing or non-applicable metrics "

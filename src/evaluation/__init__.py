@@ -32,6 +32,7 @@ from src.evaluation.ragas_adapter import (
     BudgetedEvalGateway,
     EvalBudgetExhaustedError,
     RagasMetricRunner,
+    RequestPacer,
 )
 from src.evaluation.reporting import (
     EvaluationArtifactPaths,
@@ -62,6 +63,7 @@ from src.evaluation.semantic_models import (
     QuestionSemanticEvaluation,
     SemanticAggregateSummary,
     SemanticEvaluationReport,
+    SemanticFailureDiagnostic,
     SemanticMetricConfig,
     SemanticMetricName,
     SemanticMetricResult,
@@ -99,9 +101,11 @@ __all__ = [
     "QuestionMetrics",
     "QuestionSemanticEvaluation",
     "RagasMetricRunner",
+    "RequestPacer",
     "SemanticAggregateSummary",
     "SemanticEvaluationReport",
     "SemanticEvaluator",
+    "SemanticFailureDiagnostic",
     "SemanticJudge",
     "SemanticMetricConfig",
     "SemanticMetricName",

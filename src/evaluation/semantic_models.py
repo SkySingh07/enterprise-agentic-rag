@@ -68,6 +68,23 @@ class JudgeOutput(BaseModel):
         return val
 
 
+class SemanticFailureDiagnostic(BaseModel):
+    """Sanitized failure diagnostic for a semantic evaluation metric."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    metric_name: SemanticMetricName
+    failure_stage: str = Field(min_length=1, max_length=64)
+    exception_class: str = Field(min_length=1, max_length=64)
+    http_status: int | None = Field(default=None, ge=100, le=599)
+    validation_category: str | None = Field(default=None, max_length=64)
+    attempted_calls: int = Field(default=0, ge=0)
+    successful_calls: int = Field(default=0, ge=0)
+    locally_rejected_calls: int = Field(default=0, ge=0)
+    elapsed_ms: float = Field(default=0.0, ge=0.0)
+    remaining_deadline_ms: float | None = None
+
+
 class SemanticMetricResult(BaseModel):
     """Result record for a single semantic metric on one question."""
 
@@ -80,8 +97,12 @@ class SemanticMetricResult(BaseModel):
     status: SemanticMetricStatus
     duration_ms: float = Field(ge=0.0)
     llm_calls: int = Field(default=0, ge=0)
+    attempted_calls: int = Field(default=0, ge=0)
+    successful_calls: int = Field(default=0, ge=0)
+    locally_rejected_calls: int = Field(default=0, ge=0)
     token_usage: TokenUsage | None = None
     failure_category: str | None = None
+    failure_diagnostic: SemanticFailureDiagnostic | None = None
 
     @field_validator("score", mode="before")
     @classmethod

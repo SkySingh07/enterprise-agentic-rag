@@ -386,38 +386,74 @@ class DirectGeminiGatewayClient:
         except Exception as exc:
             exc_name = type(exc).__name__
             if isinstance(exc, TimeoutError) or "Timeout" in exc_name:
-                raise GatewayTimeoutError("Direct Gemini request timed out") from None
-            raise GatewayError(f"Direct Gemini request failed ({exc_name})") from None
+                raise GatewayTimeoutError(
+                    "Direct Gemini request timed out",
+                    failure_stage="deadline",
+                ) from None
+            raise GatewayError(
+                f"Direct Gemini request failed ({exc_name})",
+                failure_stage="gateway_transport",
+            ) from None
 
         end_time = self._clock()
         if end_time > effective_deadline:
             raise GatewayTimeoutError(
-                "Direct Gemini response arrived after shared request deadline"
+                "Direct Gemini response arrived after shared request deadline",
+                failure_stage="deadline",
             )
 
         status_code = getattr(resp, "status_code", None)
         if status_code in (401, 403):
-            raise GatewayAuthError("Direct Gemini rejected GEMINI_API_KEY")
+            raise GatewayAuthError(
+                "Direct Gemini rejected GEMINI_API_KEY",
+                http_status=status_code,
+                failure_stage="gateway_auth",
+            )
         if status_code == 429:
-            raise GatewayRateLimitError("Direct Gemini rate limit exceeded (HTTP 429)")
+            raise GatewayRateLimitError(
+                "Direct Gemini rate limit exceeded (HTTP 429)",
+                http_status=429,
+                failure_stage="rate_limit",
+            )
         if not isinstance(status_code, int) or status_code < 200 or status_code >= 300:
-            raise GatewayError(f"Direct Gemini returned HTTP {status_code}")
+            valid_status = status_code if isinstance(status_code, int) else None
+            raise GatewayError(
+                f"Direct Gemini returned HTTP {status_code}",
+                http_status=valid_status,
+                failure_stage="gateway_http",
+            )
 
         try:
             body = resp.json()
         except Exception:
-            raise GatewayError("Direct Gemini returned non-JSON response") from None
+            raise GatewayError(
+                "Direct Gemini returned non-JSON response",
+                http_status=status_code,
+                failure_stage="response_parse",
+            ) from None
 
         if not isinstance(body, dict):
-            raise GatewayError("Direct Gemini returned malformed JSON object")
+            raise GatewayError(
+                "Direct Gemini returned malformed JSON object",
+                http_status=status_code,
+                failure_stage="response_parse",
+            )
 
         choices = body.get("choices")
         if not isinstance(choices, list) or not choices:
-            raise GatewayError("Direct Gemini returned empty or malformed choices")
+            raise GatewayError(
+                "Direct Gemini returned empty or malformed choices",
+                http_status=status_code,
+                failure_stage="response_parse",
+            )
         first_msg = choices[0].get("message") if isinstance(choices[0], dict) else None
         content = first_msg.get("content") if isinstance(first_msg, dict) else None
         if not isinstance(content, str) or not content.strip():
-            raise GatewayError("Direct Gemini returned empty completion content")
+            raise GatewayError(
+                "Direct Gemini returned empty completion content",
+                http_status=status_code,
+                failure_stage="response_parse",
+            )
 
         model_name = body.get("model")
         resolved_model = (

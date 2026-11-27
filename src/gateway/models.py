@@ -8,6 +8,19 @@ from pydantic import BaseModel, ConfigDict, Field
 class GatewayError(Exception):
     """Base exception for Portkey LLM gateway failures."""
 
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        http_status: int | None = None,
+        failure_stage: str | None = None,
+        validation_category: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.http_status = http_status
+        self.failure_stage = failure_stage
+        self.validation_category = validation_category
+
 
 class GatewayAuthError(GatewayError):
     """Raised when live gateway access is disabled or credentials are missing."""

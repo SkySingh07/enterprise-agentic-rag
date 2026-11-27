@@ -639,3 +639,208 @@ def test_lazy_ragas_import_telemetry_disable_and_embedding_truncation_guard(
     runner = RagasMetricRunner(settings, eval_gateway=gw)
     with pytest.raises(EvaluationError, match="eval"):
         runner.score_metric("ragas_faithfulness", user_input="Q?", response="A.")
+
+
+def test_separate_deadlines_pacer_and_call_deadline_after_pacing() -> None:
+    """Verify 30s prod vs 90s/30s/1200s semantic deadlines, pacing, and call cap."""
+    settings = Settings(_env_file=None)
+    assert settings.request_timeout_seconds == 30
+    assert settings.eval_metric_timeout_seconds == 90
+    assert settings.eval_call_timeout_seconds == 30
+    assert settings.eval_run_timeout_seconds == 1200
+    assert settings.eval_requests_per_minute == pytest.approx(12.0)
+
+    from src.evaluation.ragas_adapter import RequestPacer
+    from src.gateway.models import GatewayTimeoutError
+
+    now = [100.0]
+    sleeps: list[float] = []
+
+    def _clock() -> float:
+        return now[0]
+
+    def _sleep(sec: float) -> None:
+        sleeps.append(sec)
+        now[0] += sec
+
+    pacer = RequestPacer(12.0, clock=_clock, sleep_fn=_sleep)
+    assert pacer.min_interval_seconds == pytest.approx(5.0)
+
+    seen_deadlines: list[float] = []
+
+    class _RecordingGateway:
+        def reset_budget(self) -> None:
+            return None
+
+        def create_chat_completion(
+            self, *, messages: Any, deadline: float | None = None
+        ) -> Any:
+            from src.gateway.models import GatewayResponse, TokenUsage
+
+            assert deadline is not None
+            seen_deadlines.append(deadline)
+            return GatewayResponse(
+                content='{"ok": true}',
+                model="gemini-3.1-flash-lite",
+                provider="google",
+                latency_ms=10.0,
+                token_usage=TokenUsage(
+                    prompt_tokens=1, completion_tokens=1, total_tokens=2
+                ),
+            )
+
+    gw = BudgetedEvalGateway(
+        settings,
+        gateway_client=_RecordingGateway(),  # type: ignore[arg-type]
+        pacer=pacer,
+        clock=_clock,
+        sleep_fn=_sleep,
+    )
+    gw.start_run(run_deadline=1300.0)
+    gw.start_question()
+    gw.begin_metric_scope(metric_deadline=190.0)
+
+    # First call at t=100 -> no sleep, call_deadline = min(190, 100+30) = 130.
+    gw.invoke(messages=[{"role": "user", "content": "1"}])
+    # Second call at t=101 -> paces 4.0s to t=105, call_deadline = min(190, 105+30)=135.
+    now[0] = 101.0
+    gw.invoke(messages=[{"role": "user", "content": "2"}])
+    assert sleeps == [pytest.approx(4.0)]
+    assert seen_deadlines == [pytest.approx(130.0), pytest.approx(135.0)]
+
+    # If pacing wait would exceed metric deadline (105+5=110 > 108), fail immediately.
+    gw.begin_metric_scope(metric_deadline=108.0)
+    with pytest.raises(GatewayTimeoutError, match="pacing wait"):
+        gw.invoke(messages=[{"role": "user", "content": "3"}])
+
+
+def test_safe_diagnostics_concurrent_cancellation_and_judge_accounting() -> None:
+    """Verify safe failure diagnostics, queued-worker cancellation, and judge calls."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from src.gateway.models import GatewayTimeoutError
+
+    settings = Settings(
+        _env_file=None,
+        eval_requests_per_minute=0.0,
+    )
+    ds, run = _synthetic_dataset_and_run()
+
+    # 1) Queued worker after end_metric_scope() or halt cannot submit HTTP requests.
+    http_calls = 0
+
+    class _CountingOkHttp:
+        @staticmethod
+        def post(url: str, **kwargs: Any) -> Any:
+            nonlocal http_calls
+            http_calls += 1
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {
+                    "model": "gemini-3.1-flash-lite",
+                    "choices": [
+                        {
+                            "message": {
+                                "content": json.dumps(
+                                    {
+                                        "correctness_score": 0.9,
+                                        "completeness_score": 0.8,
+                                        "factual_errors_present": False,
+                                        "missing_required_points": [],
+                                        "contradictions_present": False,
+                                        "unsupported_claims_present": False,
+                                        "rationale": "Good.",
+                                    }
+                                )
+                            }
+                        }
+                    ],
+                    "usage": {
+                        "prompt_tokens": 10,
+                        "completion_tokens": 5,
+                        "total_tokens": 15,
+                    },
+                },
+            )
+
+    gw = BudgetedEvalGateway(
+        settings,
+        gateway_client=DirectGeminiGatewayClient(
+            settings, http_client=_CountingOkHttp()
+        ),
+    )
+    gw.start_run(run_deadline=9999999999.0)
+    gw.start_question()
+    gw.begin_metric_scope(metric_deadline=9999999999.0)
+    gw.end_metric_scope()
+
+    def _late_worker() -> None:
+        with pytest.raises(GatewayTimeoutError, match="cancelled"):
+            gw.invoke(messages=[{"role": "user", "content": "late"}])
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [pool.submit(_late_worker) for _ in range(4)]
+        for fut in futures:
+            fut.result()
+
+    assert http_calls == 0
+    att, succ, rej = gw.consume_scope_call_stats()
+    assert (att, succ, rej) == (0, 0, 4)
+
+    # 2) HTTP 503 failure diagnostic + shared judge accounting without double counting.
+    class _MixedHttp:
+        def __init__(self) -> None:
+            self.n = 0
+
+        def post(self, url: str, **kwargs: Any) -> Any:
+            self.n += 1
+            if self.n == 1:
+                return SimpleNamespace(status_code=503, json=lambda: {})
+            return _CountingOkHttp.post(url, **kwargs)
+
+    mixed_gw = BudgetedEvalGateway(
+        settings,
+        gateway_client=DirectGeminiGatewayClient(settings, http_client=_MixedHttp()),
+    )
+
+    class _OneFailRagas(RagasMetricRunner):
+        def __init__(self) -> None:
+            super().__init__(settings, eval_gateway=mixed_gw)
+            self._version = "0.4.4"
+
+        def score_metric(self, metric_name: str, **kwargs: Any) -> float:
+            self._eval_gateway.invoke(messages=[{"role": "user", "content": "sub"}])
+            return 0.9
+
+    rep = SemanticEvaluator(
+        settings,
+        eval_gateway=mixed_gw,
+        ragas_runner=_OneFailRagas(),
+    ).evaluate(
+        run,
+        ds,
+        metric_config=SemanticMetricConfig(
+            ragas_faithfulness=True,
+            ragas_answer_relevancy=False,
+            ragas_context_precision=False,
+            ragas_context_recall=False,
+            judge_answer_correctness=True,
+            judge_answer_completeness=True,
+        ),
+    )
+
+    q1 = rep.per_question[0].metrics
+    faith = q1["ragas_faithfulness"]
+    assert faith.status == "failed"
+    assert faith.score is None
+    assert faith.failure_diagnostic is not None
+    assert faith.failure_diagnostic.http_status == 503
+    assert faith.failure_diagnostic.failure_stage == "gateway_http"
+    assert faith.failure_diagnostic.attempted_calls == 1
+    assert faith.failure_diagnostic.successful_calls == 0
+    assert rep.aggregates["ragas_faithfulness"].mean is None
+
+    # Shared judge ran 1 call -> total_llm_calls = 1 (faithfulness) + 1 (judge) = 2.
+    assert rep.total_llm_calls == 2
+    assert q1["judge_answer_correctness"].llm_calls == 1
+    assert q1["judge_answer_completeness"].llm_calls == 1

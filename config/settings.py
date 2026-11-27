@@ -228,16 +228,30 @@ class Settings(BaseSettings):
         description="Maximum semantic evaluation LLM calls per evaluation run.",
     )
     eval_metric_timeout_seconds: int = Field(
+        default=90,
+        ge=1,
+        le=300,
+        description="Per-metric semantic evaluation deadline in seconds.",
+    )
+    eval_call_timeout_seconds: int = Field(
         default=30,
         ge=1,
-        le=120,
-        description="Per-metric execution deadline in seconds.",
+        le=60,
+        description="Maximum deadline per individual semantic gateway call in seconds.",
     )
     eval_run_timeout_seconds: int = Field(
-        default=300,
+        default=1200,
         ge=10,
-        le=1800,
+        le=3600,
         description="Total semantic evaluation run deadline in seconds.",
+    )
+    eval_requests_per_minute: float = Field(
+        default=12.0,
+        ge=0.0,
+        le=60.0,
+        description=(
+            "Shared benchmark pacing limit in requests per minute (0 disables)."
+        ),
     )
     ingestion_parse_timeout_seconds: int = Field(
         default=180,

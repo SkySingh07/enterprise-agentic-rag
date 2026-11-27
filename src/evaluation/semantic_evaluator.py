@@ -24,6 +24,7 @@ from src.evaluation.semantic_models import (
     QuestionSemanticEvaluation,
     SemanticAggregateSummary,
     SemanticEvaluationReport,
+    SemanticFailureDiagnostic,
     SemanticMetricConfig,
     SemanticMetricName,
     SemanticMetricResult,
@@ -31,6 +32,7 @@ from src.evaluation.semantic_models import (
 )
 from src.gateway.models import (
     GatewayAuthError,
+    GatewayError,
     GatewayRateLimitError,
     GatewayTimeoutError,
 )
@@ -253,6 +255,7 @@ class SemanticEvaluator:
                 status: SemanticMetricStatus = "succeeded"
                 score: float | None = None
                 fail_cat: str | None = None
+                fail_exc: Exception | None = None
                 try:
                     ctx_arg = (
                         supplied_texts
@@ -266,26 +269,62 @@ class SemanticEvaluator:
                         retrieved_contexts=ctx_arg,
                         reference=q.reference_answer,
                     )
-                except EvalBudgetExhaustedError:
+                except EvalBudgetExhaustedError as exc:
                     status = "budget_exhausted"
                     fail_cat = "eval_budget_exhausted"
-                except GatewayRateLimitError:
+                    fail_exc = exc
+                except GatewayRateLimitError as exc:
                     status = "failed"
                     fail_cat = "rate_limit"
+                    fail_exc = exc
                     rate_limit_halted = True
-                except GatewayAuthError:
+                except GatewayAuthError as exc:
                     status = "failed"
                     fail_cat = "gateway_auth"
+                    fail_exc = exc
                     auth_halted = True
-                except GatewayTimeoutError:
+                except GatewayTimeoutError as exc:
                     status = "failed"
                     fail_cat = "timeout"
+                    fail_exc = exc
                 except Exception as exc:
                     status = "failed"
                     fail_cat = type(exc).__name__
+                    fail_exc = exc
                 finally:
                     calls, tok = self._eval_gateway.end_metric_scope()
-                    dur_ms = round(max(0.0, self._clock() - m_start) * 1000.0, 2)
+                    att, succ, rej = self._eval_gateway.consume_scope_call_stats()
+                    now_end = self._clock()
+                    dur_ms = round(max(0.0, now_end - m_start) * 1000.0, 2)
+                    rem_ms = round((m_deadline - now_end) * 1000.0, 2)
+
+                diag: SemanticFailureDiagnostic | None = None
+                if fail_exc is not None:
+                    gw_stage = (
+                        fail_exc.failure_stage
+                        if isinstance(fail_exc, GatewayError) and fail_exc.failure_stage
+                        else (fail_cat or "unknown")
+                    )
+                    diag = SemanticFailureDiagnostic(
+                        metric_name=m_name,
+                        failure_stage=gw_stage,
+                        exception_class=type(fail_exc).__name__,
+                        http_status=(
+                            fail_exc.http_status
+                            if isinstance(fail_exc, GatewayError)
+                            else None
+                        ),
+                        validation_category=(
+                            fail_exc.validation_category
+                            if isinstance(fail_exc, GatewayError)
+                            else None
+                        ),
+                        attempted_calls=att,
+                        successful_calls=succ,
+                        locally_rejected_calls=rej,
+                        elapsed_ms=dur_ms,
+                        remaining_deadline_ms=rem_ms,
+                    )
 
                 q_metrics[m_name] = SemanticMetricResult(
                     metric_name=m_name,
@@ -295,8 +334,12 @@ class SemanticEvaluator:
                     status=status,
                     duration_ms=dur_ms,
                     llm_calls=calls,
+                    attempted_calls=att,
+                    successful_calls=succ,
+                    locally_rejected_calls=rej,
                     token_usage=tok,
                     failure_category=fail_cat,
+                    failure_diagnostic=diag,
                 )
 
             # Execute structured LLM judge (1 call -> correctness & completeness).
@@ -331,6 +374,7 @@ class SemanticEvaluator:
                     j_status: SemanticMetricStatus = "succeeded"
                     j_out: Any = None
                     j_fail: str | None = None
+                    j_exc: Exception | None = None
                     try:
                         j_out = self._judge.evaluate(
                             question=q.question,
@@ -338,26 +382,36 @@ class SemanticEvaluator:
                             reference_answer=q.reference_answer or "",
                             supplied_contexts=supplied_texts,
                         )
-                    except EvalBudgetExhaustedError:
+                    except EvalBudgetExhaustedError as exc:
                         j_status = "budget_exhausted"
                         j_fail = "eval_budget_exhausted"
-                    except GatewayRateLimitError:
+                        j_exc = exc
+                    except GatewayRateLimitError as exc:
                         j_status = "failed"
                         j_fail = "rate_limit"
+                        j_exc = exc
                         rate_limit_halted = True
-                    except GatewayAuthError:
+                    except GatewayAuthError as exc:
                         j_status = "failed"
                         j_fail = "gateway_auth"
+                        j_exc = exc
                         auth_halted = True
-                    except GatewayTimeoutError:
+                    except GatewayTimeoutError as exc:
                         j_status = "failed"
                         j_fail = "timeout"
+                        j_exc = exc
                     except Exception as exc:
                         j_status = "failed"
                         j_fail = type(exc).__name__
+                        j_exc = exc
                     finally:
                         j_calls, j_tok = self._eval_gateway.end_metric_scope()
-                        j_dur = round(max(0.0, self._clock() - j_start) * 1000.0, 2)
+                        j_att, j_succ, j_rej = (
+                            self._eval_gateway.consume_scope_call_stats()
+                        )
+                        j_now = self._clock()
+                        j_dur = round(max(0.0, j_now - j_start) * 1000.0, 2)
+                        j_rem = round((j_deadline - j_now) * 1000.0, 2)
 
                     for m_name in judge_needed:
                         val = (
@@ -369,6 +423,34 @@ class SemanticEvaluator:
                             if j_out is not None
                             else None
                         )
+                        j_diag: SemanticFailureDiagnostic | None = None
+                        if j_exc is not None:
+                            j_stage = (
+                                j_exc.failure_stage
+                                if isinstance(j_exc, GatewayError)
+                                and j_exc.failure_stage
+                                else (j_fail or "unknown")
+                            )
+                            j_diag = SemanticFailureDiagnostic(
+                                metric_name=m_name,
+                                failure_stage=j_stage,
+                                exception_class=type(j_exc).__name__,
+                                http_status=(
+                                    j_exc.http_status
+                                    if isinstance(j_exc, GatewayError)
+                                    else None
+                                ),
+                                validation_category=(
+                                    j_exc.validation_category
+                                    if isinstance(j_exc, GatewayError)
+                                    else None
+                                ),
+                                attempted_calls=j_att,
+                                successful_calls=j_succ,
+                                locally_rejected_calls=j_rej,
+                                elapsed_ms=j_dur,
+                                remaining_deadline_ms=j_rem,
+                            )
                         q_metrics[m_name] = SemanticMetricResult(
                             metric_name=m_name,
                             implementation=self._judge.implementation,
@@ -377,8 +459,12 @@ class SemanticEvaluator:
                             status=j_status,
                             duration_ms=j_dur,
                             llm_calls=j_calls,
+                            attempted_calls=j_att,
+                            successful_calls=j_succ,
+                            locally_rejected_calls=j_rej,
                             token_usage=j_tok,
                             failure_category=j_fail,
+                            failure_diagnostic=j_diag,
                         )
 
             per_question.append(

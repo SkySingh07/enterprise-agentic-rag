@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from datetime import UTC, datetime
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from config.settings import Settings
 from src.baseline.models import BaselineError, BaselineRAGResult
@@ -252,6 +252,7 @@ class EvaluationRunner:
         max_questions: int | None = None,
         dataset_sha256: str | None = None,
         total_dataset_questions: int | None = None,
+        pacer: Any = None,
     ) -> EvaluationRunResult:
         """Execute selected development questions and record all outcomes."""
         if dataset.split == "test":
@@ -298,6 +299,8 @@ class EvaluationRunner:
                 continue
 
             attempted_count += 1
+            if pacer is not None:
+                pacer.wait_for_slot()
             try:
                 out = system.evaluate_question(q.question)
                 completed_count += 1

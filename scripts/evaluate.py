@@ -382,11 +382,18 @@ def run_evaluate_cli(
         )
     )
     runner = EvaluationRunner(effective_settings, allow_live_api=True)
+    shared_pacer = None
+    if effective_settings.eval_requests_per_minute > 0.0:
+        from src.evaluation.ragas_adapter import RequestPacer
+
+        shared_pacer = RequestPacer(effective_settings.eval_requests_per_minute)
+
     run_result = runner.run(
         selected_dataset,
         system=eval_system,
         dataset_sha256=dataset_sha256,
         total_dataset_questions=len(full_dataset.questions),
+        pacer=shared_pacer,
     )
     det_report = evaluate_run(
         run_result,
@@ -413,6 +420,7 @@ def run_evaluate_cli(
                 eval_gw = BudgetedEvalGateway(
                     effective_settings,
                     allow_live_api=True,
+                    pacer=shared_pacer,
                 )
                 ragas_runner = RagasMetricRunner(
                     effective_settings,

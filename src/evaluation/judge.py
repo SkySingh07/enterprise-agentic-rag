@@ -72,5 +72,7 @@ class SemanticJudge:
             return JudgeOutput.model_validate_json(cleaned)
         except Exception as exc:
             raise GatewayError(
-                "Semantic judge returned malformed or invalid structured output"
+                "Semantic judge returned malformed or invalid structured output",
+                failure_stage="structured_output_validation",
+                validation_category=type(exc).__name__,
             ) from exc
