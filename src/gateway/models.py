@@ -21,6 +21,10 @@ class GatewayBudgetError(GatewayError):
     """Raised when the logical LLM call budget is exhausted."""
 
 
+class GatewayRateLimitError(GatewayError):
+    """Raised when the provider or gateway returns HTTP 429 rate limiting."""
+
+
 class TokenUsage(BaseModel):
     """Optional token usage reported by the provider."""
 

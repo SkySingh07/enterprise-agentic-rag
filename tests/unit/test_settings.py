@@ -19,9 +19,10 @@ def test_default_configuration_without_credentials() -> None:
     assert settings.request_timeout_seconds == 30
     assert settings.max_llm_calls_per_query == 8
     assert settings.max_retrieval_retries == 2
-    assert settings.dev_max_daily_usd == 1.00
+    assert settings.dev_max_daily_usd == 0.00
 
     assert settings.openai_api_key is None
+    assert settings.gemini_api_key is None
     assert settings.portkey_api_key is None
     assert settings.pinecone_api_key is None
     assert settings.llama_cloud_api_key is None

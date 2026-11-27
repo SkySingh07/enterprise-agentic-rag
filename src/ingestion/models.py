@@ -117,9 +117,15 @@ class VectorStoreError(IngestionError):
         message: str,
         *,
         recovery: VectorOperationRecoveryDetail | None = None,
+        failure_stage: str | None = None,
+        cause_exception_class: str | None = None,
+        http_status: int | None = None,
     ) -> None:
         super().__init__(message)
         self.recovery = recovery
+        self.failure_stage = failure_stage
+        self.cause_exception_class = cause_exception_class
+        self.http_status = http_status
 
 
 class VectorStoreAuthError(VectorStoreError):

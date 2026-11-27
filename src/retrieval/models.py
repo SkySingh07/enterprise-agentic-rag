@@ -3,11 +3,44 @@
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, field_validator
 
 from src.ingestion.models import Domain
+
+RetrievalFailureStage = Literal[
+    "embedding",
+    "index_initialization",
+    "describe",
+    "query",
+    "response_validation",
+    "deadline",
+]
+
+
+class RetrievalFailureDiagnostic(BaseModel):
+    """Sanitized failure diagnostic without credentials, queries, or raw messages."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    stage: RetrievalFailureStage
+    exception_class: str = Field(min_length=1, max_length=128)
+    http_status: int | None = Field(default=None, ge=100, le=599)
+    namespace: str | None = Field(default=None, min_length=1, max_length=64)
+    elapsed_ms: float = Field(ge=0.0)
+    remaining_ms: float
+
+    def format_summary(self) -> str:
+        """Format a single-line sanitized diagnostic summary."""
+        return (
+            f"stage={self.stage} "
+            f"exception_class={self.exception_class} "
+            f"http_status={self.http_status} "
+            f"namespace={self.namespace} "
+            f"elapsed_ms={self.elapsed_ms:.2f} "
+            f"remaining_ms={self.remaining_ms:.2f}"
+        )
 
 
 class RetrievalError(Exception):
@@ -20,6 +53,21 @@ class QueryEmbeddingError(RetrievalError):
 
 class VectorQueryError(RetrievalError):
     """Raised when Pinecone query execution or response validation fails."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        diagnostic: RetrievalFailureDiagnostic | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.diagnostic = diagnostic
+
+    def format_diagnostic(self) -> str | None:
+        """Return sanitized diagnostic summary if captured."""
+        if self.diagnostic is None:
+            return None
+        return self.diagnostic.format_summary()
 
 
 class RetrievedChunk(BaseModel):

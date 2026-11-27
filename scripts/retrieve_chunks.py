@@ -140,6 +140,11 @@ def main() -> int:
         )
     except (ValueError, RetrievalError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
+        fmt = getattr(exc, "format_diagnostic", None)
+        if callable(fmt):
+            diag_line = fmt()
+            if diag_line:
+                print(f"Diagnostic: {diag_line}", file=sys.stderr)
         return 2
 
 

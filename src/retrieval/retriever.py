@@ -20,6 +20,8 @@ from src.ingestion.vector_store import PineconeVectorStore
 from src.logging import get_logger
 from src.retrieval.models import (
     QueryEmbeddingError,
+    RetrievalFailureDiagnostic,
+    RetrievalFailureStage,
     RetrievalResult,
     RetrievedChunk,
     VectorQueryError,
@@ -255,6 +257,7 @@ class PineconeRetriever:
         per_namespace_top_k: int | None = None,
         top_k: int | None = None,
         timeout_seconds: float | None = None,
+        deadline: float | None = None,
     ) -> RetrievalResult:
         """Embed query and retrieve global top-k chunks across namespaces."""
         if not isinstance(query, str) or not query.strip():
@@ -292,7 +295,35 @@ class PineconeRetriever:
             raise VectorQueryError("timeout_seconds must be positive")
 
         start_time = self._clock()
-        deadline = start_time + effective_timeout
+        effective_deadline = (
+            deadline if deadline is not None else start_time + effective_timeout
+        )
+
+        def _make_diag(
+            *,
+            stage: RetrievalFailureStage,
+            exception_class: str,
+            http_status: int | None = None,
+            namespace: str | None = None,
+        ) -> RetrievalFailureDiagnostic:
+            now = self._clock()
+            return RetrievalFailureDiagnostic(
+                stage=stage,
+                exception_class=exception_class,
+                http_status=http_status,
+                namespace=namespace,
+                elapsed_ms=round(max(0.0, now - start_time) * 1000.0, 2),
+                remaining_ms=round((effective_deadline - now) * 1000.0, 2),
+            )
+
+        if self._clock() > effective_deadline:
+            raise VectorQueryError(
+                "Retrieval deadline exceeded before query embedding",
+                diagnostic=_make_diag(
+                    stage="deadline",
+                    exception_class="TimeoutError",
+                ),
+            )
 
         query_vector = embed_query(
             normalized_query,
@@ -300,54 +331,129 @@ class PineconeRetriever:
             tokenizer=self._tokenizer,
             embedder=self._embedder,
         )
-        if self._clock() > deadline:
-            raise VectorQueryError("Retrieval deadline exceeded during query embedding")
+        if self._clock() > effective_deadline:
+            raise VectorQueryError(
+                "Retrieval deadline exceeded during query embedding",
+                diagnostic=_make_diag(
+                    stage="deadline",
+                    exception_class="TimeoutError",
+                ),
+            )
 
         merged_by_id: dict[str, RetrievedChunk] = {}
         per_namespace_counts: dict[str, int] = {}
 
         for ns in target_namespaces:
-            if self._clock() > deadline:
+            if self._clock() > effective_deadline:
                 raise VectorQueryError(
-                    f"Retrieval deadline exceeded before querying namespace {ns!r}"
+                    f"Retrieval deadline exceeded before querying namespace {ns!r}",
+                    diagnostic=_make_diag(
+                        stage="deadline",
+                        exception_class="TimeoutError",
+                        namespace=ns,
+                    ),
                 )
             try:
                 response = self._vector_store.query_namespace(
                     vector=query_vector,
                     namespace=ns,
                     top_k=effective_per_ns,
-                    deadline=deadline,
+                    deadline=effective_deadline,
                 )
             except Exception as exc:
+                raw_stage = getattr(exc, "failure_stage", None)
+                stage: RetrievalFailureStage = (
+                    raw_stage
+                    if raw_stage
+                    in {
+                        "embedding",
+                        "index_initialization",
+                        "describe",
+                        "query",
+                        "response_validation",
+                        "deadline",
+                    }
+                    else "query"
+                )
+                exc_cls = getattr(exc, "cause_exception_class", None) or (
+                    type(exc).__name__
+                )
+                raw_status = getattr(exc, "http_status", None)
+                safe_status = (
+                    raw_status
+                    if not isinstance(raw_status, bool)
+                    and isinstance(raw_status, int)
+                    and 100 <= raw_status <= 599
+                    else None
+                )
+                diag = _make_diag(
+                    stage=stage,
+                    exception_class=exc_cls,
+                    http_status=safe_status,
+                    namespace=ns,
+                )
+                logger.error(
+                    "retrieval_query_failed",
+                    stage=diag.stage,
+                    exception_class=diag.exception_class,
+                    http_status=diag.http_status,
+                    namespace=diag.namespace,
+                    elapsed_ms=diag.elapsed_ms,
+                    remaining_ms=diag.remaining_ms,
+                )
                 raise VectorQueryError(
-                    f"Vector query failed for namespace {ns!r}"
+                    f"Vector query failed for namespace {ns!r}",
+                    diagnostic=diag,
                 ) from exc
 
             if response is None:
                 raise VectorQueryError(
-                    f"Pinecone returned empty response object for namespace {ns!r}"
+                    f"Pinecone returned empty response object for namespace {ns!r}",
+                    diagnostic=_make_diag(
+                        stage="response_validation",
+                        exception_class="ValueError",
+                        namespace=ns,
+                    ),
                 )
 
             resp_ns = getattr(response, "namespace", None)
             if isinstance(resp_ns, str) and resp_ns and resp_ns != ns:
                 raise VectorQueryError(
                     f"Pinecone query namespace mismatch: "
-                    f"expected {ns!r}, got {resp_ns!r}"
+                    f"expected {ns!r}, got {resp_ns!r}",
+                    diagnostic=_make_diag(
+                        stage="response_validation",
+                        exception_class="ValueError",
+                        namespace=ns,
+                    ),
                 )
 
             matches = getattr(response, "matches", None)
             if matches is None or isinstance(matches, (str, bytes, Mapping)):
                 raise VectorQueryError(
-                    f"Pinecone query returned malformed matches for namespace {ns!r}"
+                    f"Pinecone query returned malformed matches for namespace {ns!r}",
+                    diagnostic=_make_diag(
+                        stage="response_validation",
+                        exception_class="ValueError",
+                        namespace=ns,
+                    ),
                 )
 
             ns_count = 0
             for match in matches:
-                chunk = _parse_scored_match(
-                    match,
-                    expected_namespace=ns,
-                    expected_model_name=self._settings.embedding_model_name,
-                )
+                try:
+                    chunk = _parse_scored_match(
+                        match,
+                        expected_namespace=ns,
+                        expected_model_name=self._settings.embedding_model_name,
+                    )
+                except VectorQueryError as exc:
+                    exc.diagnostic = _make_diag(
+                        stage="response_validation",
+                        exception_class=type(exc).__name__,
+                        namespace=ns,
+                    )
+                    raise
                 ns_count += 1
                 existing = merged_by_id.get(chunk.vector_id)
                 if existing is None or chunk.score > existing.score:

@@ -333,3 +333,45 @@ def test_retrieve_cli_dry_run_and_validation(
             live=False,
             settings=settings,
         )
+
+
+def test_vector_query_error_preserves_sanitized_diagnostics_without_leakage() -> None:
+    """Diagnostics preserve stage/class/status/timing and never leak raw secrets."""
+    settings = Settings(_env_file=None, pinecone_api_key="pcsk_super_secret_999")
+
+    class _SdkError(RuntimeError):
+        status = 503
+
+    class _FailingClient:
+        class _Indexes:
+            @staticmethod
+            def describe(name: str) -> Any:
+                raise _SdkError("raw secret pcsk_super_secret_999 leaked by sdk")
+
+        indexes = _Indexes()
+
+    store = PineconeVectorStore(settings, client=_FailingClient())
+    retriever = PineconeRetriever(
+        settings,
+        vector_store=store,
+        tokenizer=_FakeTokenizer(),
+        embedder=_FakeEmbedder(),
+    )
+
+    with pytest.raises(VectorQueryError) as exc_info:
+        retriever.retrieve("sensitive user question text")
+
+    err = exc_info.value
+    assert err.diagnostic is not None
+    assert err.diagnostic.stage == "describe"
+    assert err.diagnostic.exception_class == "_SdkError"
+    assert err.diagnostic.http_status == 503
+    assert err.diagnostic.namespace == "ns-kubernetes"
+    assert err.diagnostic.elapsed_ms >= 0.0
+    diag_str = err.format_diagnostic()
+    assert diag_str is not None
+    assert "stage=describe" in diag_str
+    assert "http_status=503" in diag_str
+    assert "pcsk_super_secret_999" not in str(err)
+    assert "pcsk_super_secret_999" not in diag_str
+    assert "sensitive user question text" not in diag_str

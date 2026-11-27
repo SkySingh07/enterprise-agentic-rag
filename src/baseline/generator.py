@@ -14,14 +14,19 @@ from src.baseline.models import (
     BaselineAnswerResult,
     ConstructedContext,
 )
-from src.gateway.client import PortkeyGatewayClient
+from src.gateway.client import (
+    DirectGeminiGatewayClient,
+    PortkeyGatewayClient,
+    build_gateway_client,
+)
 from src.gateway.models import GatewayError, TokenUsage
 from src.logging import get_logger
 from src.retrieval.models import RetrievalResult
 
 logger = get_logger(__name__)
 
-_CITATION_PATTERN = re.compile(r"\[S\d+\]")
+_CITATION_GROUP_PATTERN = re.compile(r"\[(S\d+[^\]]*)\]")
+_SINGLE_CITATION_TOKEN = re.compile(r"^S[1-9][0-9]*$")
 _INSUFFICIENT_CONTEXT_TEXT = (
     "Insufficient context was retrieved to answer this question."
 )
@@ -94,7 +99,16 @@ def _extract_and_validate_citations(
     status: str,
     valid_citation_ids: set[str],
 ) -> tuple[str, ...]:
-    found = _CITATION_PATTERN.findall(answer_text)
+    found: list[str] = []
+    for inner in _CITATION_GROUP_PATTERN.findall(answer_text):
+        parts = [part.strip() for part in inner.split(",")]
+        for part in parts:
+            if not _SINGLE_CITATION_TOKEN.match(part):
+                raise AnswerGenerationError(
+                    f"LLM response contained malformed citation: [{inner}]"
+                )
+            found.append(f"[{part}]")
+
     unknown = [cid for cid in found if cid not in valid_citation_ids]
     if unknown:
         unknown_str = ", ".join(sorted(set(unknown)))
@@ -118,12 +132,12 @@ class BaselineGenerator:
         self,
         settings: Settings,
         *,
-        gateway_client: PortkeyGatewayClient | None = None,
+        gateway_client: DirectGeminiGatewayClient | PortkeyGatewayClient | None = None,
         allow_live_api: bool = False,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._settings = settings
-        self._gateway = gateway_client or PortkeyGatewayClient(
+        self._gateway = gateway_client or build_gateway_client(
             settings,
             allow_live_api=allow_live_api,
             clock=clock,

@@ -7,10 +7,12 @@ from src.baseline.models import (
     BaselineAnswerResult,
     BaselineAnswerStatus,
     BaselineError,
+    BaselineRAGResult,
     CitationReference,
     ConstructedContext,
     ContextBudgetError,
 )
+from src.baseline.naive_rag import BaselineRAGService
 
 __all__ = [
     "AnswerGenerationError",
@@ -18,6 +20,8 @@ __all__ = [
     "BaselineAnswerStatus",
     "BaselineError",
     "BaselineGenerator",
+    "BaselineRAGResult",
+    "BaselineRAGService",
     "CitationReference",
     "ConstructedContext",
     "ContextBudgetError",

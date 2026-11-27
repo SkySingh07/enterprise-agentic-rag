@@ -11,6 +11,7 @@ LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 EmbeddingDevice = Literal["cpu"]
 PineconeMetric = Literal["cosine"]
 LlamaParseTier = Literal["fast", "cost_effective", "agentic", "agentic_plus"]
+LlmGatewayBackend = Literal["direct_gemini", "portkey"]
 
 
 class Settings(BaseSettings):
@@ -90,7 +91,7 @@ class Settings(BaseSettings):
         ),
     )
     dev_max_daily_usd: float = Field(
-        default=1.00,
+        default=0.0,
         ge=0.0,
         le=100.0,
         description=(
@@ -177,15 +178,19 @@ class Settings(BaseSettings):
         description="Global top-k retrieved chunks returned after merging namespaces.",
     )
 
-    # Phase 3B baseline context and Portkey LLM gateway configuration
+    # Phase 3B/3C baseline context and LLM gateway configuration
+    llm_gateway_backend: LlmGatewayBackend = Field(
+        default="direct_gemini",
+        description="Explicit LLM gateway backend ('direct_gemini' or 'portkey').",
+    )
     llm_provider: str = Field(
-        default="openai",
+        default="google",
         min_length=1,
         max_length=64,
-        description="Portkey provider slug for OpenAI-compatible chat completions.",
+        description="Portkey provider slug for chat completions (default: google).",
     )
     llm_model: str = Field(
-        default="gpt-4o-mini",
+        default="gemini-3.1-flash-lite",
         min_length=1,
         max_length=128,
         description="Configured chat completion model identifier.",
@@ -254,6 +259,10 @@ class Settings(BaseSettings):
         default=None,
         description="OpenAI API key (optional).",
     )
+    gemini_api_key: SecretStr | None = Field(
+        default=None,
+        description="Google Gemini API key for free-tier Portkey routing (optional).",
+    )
     portkey_api_key: SecretStr | None = Field(
         default=None,
         description="Portkey gateway API key (optional).",
@@ -302,6 +311,7 @@ class Settings(BaseSettings):
         "embedding_device",
         "pinecone_metric",
         "llamaparse_tier",
+        "llm_gateway_backend",
         mode="before",
     )
     @classmethod
@@ -331,6 +341,7 @@ class Settings(BaseSettings):
 
     @field_validator(
         "openai_api_key",
+        "gemini_api_key",
         "portkey_api_key",
         "portkey_virtual_key",
         "pinecone_api_key",

@@ -85,3 +85,30 @@ class BaselineAnswerResult(BaseModel):
     latency_ms: float = Field(ge=0.0)
     token_usage: TokenUsage = Field(default_factory=TokenUsage)
     omitted_context_chunks: int = Field(ge=0)
+
+
+class BaselineRAGResult(BaseModel):
+    """End-to-end Phase 3C baseline RAG response contract."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
+
+    question: str = Field(min_length=1)
+    status: BaselineAnswerStatus
+    answer_text: str = Field(min_length=1)
+    citations: tuple[CitationReference, ...]
+    used_citation_ids: tuple[str, ...]
+    namespaces_queried: tuple[str, ...] = Field(min_length=1)
+    per_namespace_counts: dict[str, int]
+    retrieved_chunks: int = Field(ge=0)
+    omitted_context_chunks: int = Field(ge=0)
+    retrieval_latency_ms: float = Field(ge=0.0)
+    generation_latency_ms: float = Field(ge=0.0)
+    total_latency_ms: float = Field(ge=0.0)
+    model: str = Field(min_length=1)
+    provider: str = Field(min_length=1)
+    token_usage: TokenUsage = Field(default_factory=TokenUsage)
+    llm_calls_used: int = Field(ge=0)

@@ -3,6 +3,7 @@
 from src.retrieval.models import (
     QueryEmbeddingError,
     RetrievalError,
+    RetrievalFailureDiagnostic,
     RetrievalResult,
     RetrievedChunk,
     VectorQueryError,
@@ -13,6 +14,7 @@ __all__ = [
     "PineconeRetriever",
     "QueryEmbeddingError",
     "RetrievalError",
+    "RetrievalFailureDiagnostic",
     "RetrievalResult",
     "RetrievedChunk",
     "VectorQueryError",

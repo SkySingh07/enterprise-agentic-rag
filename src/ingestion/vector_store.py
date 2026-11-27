@@ -752,6 +752,15 @@ def _validate_index_description(desc: Any, *, settings: Settings) -> str:
         ) from None
 
 
+def _extract_safe_http_status(exc: Exception) -> int | None:
+    """Extract a validated numeric HTTP status code from an exception, if present."""
+    for attr in ("status", "status_code"):
+        val = getattr(exc, attr, None)
+        if not isinstance(val, bool) and isinstance(val, int) and 100 <= val <= 599:
+            return val
+    return None
+
+
 def _classify_remote_exception(exc: Exception) -> VectorFailureClassification:
     """Classify remote exception conservatively without leaking error payloads."""
     status = getattr(exc, "status", None)
@@ -1043,12 +1052,20 @@ class PineconeVectorStore:
             desc = client.indexes.describe(self._settings.pinecone_index_name)
         except Exception as exc:
             cls = _classify_remote_exception(exc)
+            exc_cls = type(exc).__name__
+            http_status = _extract_safe_http_status(exc)
             if cls == "auth_rejected":
                 raise VectorStoreAuthError(
-                    "Pinecone authorization failed during index inspection"
+                    "Pinecone authorization failed during index inspection",
+                    failure_stage="describe",
+                    cause_exception_class=exc_cls,
+                    http_status=http_status,
                 ) from None
             raise VectorStoreError(
-                "Failed to inspect target Pinecone index description"
+                "Failed to inspect target Pinecone index description",
+                failure_stage="describe",
+                cause_exception_class=exc_cls,
+                http_status=http_status,
             ) from None
 
         self._check_deadline(
@@ -1072,12 +1089,20 @@ class PineconeVectorStore:
             idx_client = client.index(host=host)
         except Exception as exc:
             cls = _classify_remote_exception(exc)
+            exc_cls = type(exc).__name__
+            http_status = _extract_safe_http_status(exc)
             if cls == "auth_rejected":
                 raise VectorStoreAuthError(
-                    "Pinecone authorization failed opening data-plane index client"
+                    "Pinecone authorization failed opening data-plane index client",
+                    failure_stage="index_initialization",
+                    cause_exception_class=exc_cls,
+                    http_status=http_status,
                 ) from None
             raise VectorStoreError(
-                "Failed to open Pinecone data-plane client for verified host"
+                "Failed to open Pinecone data-plane client for verified host",
+                failure_stage="index_initialization",
+                cause_exception_class=exc_cls,
+                http_status=http_status,
             ) from None
 
         self._check_deadline(
@@ -2290,19 +2315,30 @@ class PineconeVectorStore:
             )
         except Exception as exc:
             cls = _classify_remote_exception(exc)
+            exc_cls = type(exc).__name__
+            http_status = _extract_safe_http_status(exc)
             if cls == "auth_rejected":
                 raise VectorStoreAuthError(
-                    "Pinecone rejected credentials during vector query"
+                    "Pinecone rejected credentials during vector query",
+                    failure_stage="query",
+                    cause_exception_class=exc_cls,
+                    http_status=http_status,
                 ) from None
             if (
                 isinstance(exc, TimeoutError)
                 or type(exc).__name__ == "PineconeTimeoutError"
             ):
                 raise VectorStoreError(
-                    f"Pinecone vector query timed out for namespace {validated_ns!r}"
+                    f"Pinecone vector query timed out for namespace {validated_ns!r}",
+                    failure_stage="query",
+                    cause_exception_class=exc_cls,
+                    http_status=http_status,
                 ) from None
             raise VectorStoreError(
-                f"Pinecone vector query failed for namespace {validated_ns!r}"
+                f"Pinecone vector query failed for namespace {validated_ns!r}",
+                failure_stage="query",
+                cause_exception_class=exc_cls,
+                http_status=http_status,
             ) from None
 
         self._check_deadline(

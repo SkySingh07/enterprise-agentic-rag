@@ -4,9 +4,9 @@ A production-style technical documentation assistant designed to answer question
 
 ## Current Development Status
 
-**Active Stage:** Phase 3B - Context Construction & Portkey LLM Integration
+**Active Stage:** Phase 3C - End-to-End Baseline RAG (Free-Tier Google Gemini via Portkey)
 
-Implemented through Phase 3B:
+Implemented through Phase 3C:
 - Reproducible Python 3.11.15 environment managed via `uv` (`pyproject.toml` and `uv.lock`), including CPU-only PyTorch routing (`https://download.pytorch.org/whl/cpu`), `sentence-transformers`, `pinecone`, and optional `[ingest]` (`llama-cloud`).
 - Centralized, validated application configuration using Pydantic Settings (`config/settings.py`) covering Phase 1 core settings and Phase 2 ingestion/embedding/Pinecone defaults (`220` payload tokens, `30` nominal overlap, `384` dims, `cosine`, `cost_effective` LlamaParse tier, `2026-11-19` LlamaParse version, `26214400` max document bytes).
 - Structured UTC JSON logging (`src/logging.py`) integrating `structlog` and Python's standard `logging` with `request_id` context isolation and secret/privacy redaction.
@@ -131,14 +131,25 @@ The curated 12-document corpus manifest is tracked at `data/corpus_manifest.json
    uv run --locked --extra ingest python scripts/retrieve_chunks.py --query "How does a Kubernetes NetworkPolicy restrict pod egress traffic?" --live
    ```
 
-## Baseline Context & Portkey LLM Configuration (Phase 3B)
+## Baseline Context & Portkey LLM Configuration (Phase 3B–3C)
 
-Phase 3B adds bounded context construction (`src/baseline/context.py`), grounded prompt/citation validation (`src/baseline/generator.py`), and a centralized Portkey gateway client (`src/gateway/client.py`) with `allow_live_api=False` by default, `max_retries=0`, shared deadlines, and logical call-budget tracking.
+Phase 3B–3C adds bounded context construction (`src/baseline/context.py`), grounded prompt/citation validation (`src/baseline/generator.py`), a centralized Portkey gateway client (`src/gateway/client.py`), end-to-end orchestration (`src/baseline/naive_rag.py`), and `scripts/ask.py`.
 
-For live LLM generation (Phase 3C smoke test), configure `.env` with:
-- `PORTKEY_API_KEY` (required for Portkey Gateway)
-- Either `PORTKEY_VIRTUAL_KEY` (vault-managed provider key) **or** `OPENAI_API_KEY` with `LLM_PROVIDER=openai`
-- `LLM_MODEL` (defaults to `gpt-4o-mini`)
+Under the project's zero-cost policy (`DEV_MAX_DAILY_USD=0.00`), live generation defaults to **direct Google Gemini free tier** via Gemini's OpenAI-compatible endpoint (`LLM_GATEWAY_BACKEND=direct_gemini`, `LLM_PROVIDER=google`, `LLM_MODEL=gemini-3.1-flash-lite`) and blocks paid-provider routing. Ensure your Google AI Studio account is configured for free-tier usage without paid billing. (`LLM_GATEWAY_BACKEND=portkey` is preserved for future self-hosted Portkey evaluation in Phase 7.)
+
+For live end-to-end execution with `direct_gemini`, configure `.env` with:
+- `PINECONE_API_KEY` (Pinecone Starter free-tier index)
+- `GEMINI_API_KEY` (Google AI Studio free-tier key; `PORTKEY_API_KEY` and `OPENAI_API_KEY` are not required)
+
+Run an offline dry-run (no Pinecone or Portkey calls, no live credentials required):
+```powershell
+uv run --locked --extra ingest python scripts/ask.py --query "How does a Kubernetes NetworkPolicy restrict pod egress traffic?"
+```
+
+Run a live end-to-end Baseline RAG smoke test:
+```powershell
+uv run --locked --extra ingest python scripts/ask.py --query "How does a Kubernetes NetworkPolicy restrict pod egress traffic?" --live
+```
 
 ## Running Tests & Quality Checks
 
