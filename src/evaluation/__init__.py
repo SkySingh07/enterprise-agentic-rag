@@ -6,6 +6,7 @@ from src.evaluation.dataset import (
     verify_cross_split_isolation,
     verify_dataset_evidence,
 )
+from src.evaluation.judge import SemanticJudge
 from src.evaluation.metric_models import (
     AggregateMetricSummary,
     CategoryBehaviorSummary,
@@ -27,6 +28,11 @@ from src.evaluation.models import (
     QuestionCategory,
     normalize_question_text,
 )
+from src.evaluation.ragas_adapter import (
+    BudgetedEvalGateway,
+    EvalBudgetExhaustedError,
+    RagasMetricRunner,
+)
 from src.evaluation.results import (
     EvaluatedChunkRecord,
     EvaluationOutcomeStatus,
@@ -41,14 +47,27 @@ from src.evaluation.runner import (
     EvaluatedSystem,
     EvaluationRunner,
 )
+from src.evaluation.semantic_evaluator import SemanticEvaluator
+from src.evaluation.semantic_models import (
+    JudgeOutput,
+    QuestionSemanticEvaluation,
+    SemanticAggregateSummary,
+    SemanticEvaluationReport,
+    SemanticMetricConfig,
+    SemanticMetricName,
+    SemanticMetricResult,
+    SemanticMetricStatus,
+)
 
 __all__ = [
     "INGESTED_DOCUMENT_IDS",
     "AggregateMetricSummary",
     "BaselineSystemAdapter",
+    "BudgetedEvalGateway",
     "CategoryBehaviorSummary",
     "CountMetricStats",
     "DatasetSplit",
+    "EvalBudgetExhaustedError",
     "EvaluatedChunkRecord",
     "EvaluatedSystem",
     "EvaluationDataset",
@@ -61,11 +80,22 @@ __all__ = [
     "EvaluationRunner",
     "EvidencePassage",
     "ExpectedBehavior",
+    "JudgeOutput",
     "LatencyStats",
     "OperationalMetricsSummary",
     "QuestionCategory",
     "QuestionEvaluationRecord",
     "QuestionMetrics",
+    "QuestionSemanticEvaluation",
+    "RagasMetricRunner",
+    "SemanticAggregateSummary",
+    "SemanticEvaluationReport",
+    "SemanticEvaluator",
+    "SemanticJudge",
+    "SemanticMetricConfig",
+    "SemanticMetricName",
+    "SemanticMetricResult",
+    "SemanticMetricStatus",
     "SystemEvaluationOutput",
     "SystemId",
     "compute_file_sha256",

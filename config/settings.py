@@ -213,6 +213,32 @@ class Settings(BaseSettings):
         le=50_000,
         description="Maximum character budget for formatted retrieval context.",
     )
+
+    # Phase 4D semantic evaluation budgets and timeouts
+    eval_max_calls_per_question: int = Field(
+        default=12,
+        ge=1,
+        le=50,
+        description="Maximum semantic evaluation LLM calls per question.",
+    )
+    eval_max_calls_per_run: int = Field(
+        default=120,
+        ge=1,
+        le=1000,
+        description="Maximum semantic evaluation LLM calls per evaluation run.",
+    )
+    eval_metric_timeout_seconds: int = Field(
+        default=30,
+        ge=1,
+        le=120,
+        description="Per-metric execution deadline in seconds.",
+    )
+    eval_run_timeout_seconds: int = Field(
+        default=300,
+        ge=10,
+        le=1800,
+        description="Total semantic evaluation run deadline in seconds.",
+    )
     ingestion_parse_timeout_seconds: int = Field(
         default=180,
         ge=10,

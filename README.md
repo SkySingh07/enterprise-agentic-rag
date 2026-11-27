@@ -28,9 +28,9 @@ Future capabilities described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (B
 
 ## Environment Setup
 
-1. Ensure the project dependencies (including the optional `ingest` extra) are synchronized in the local virtual environment:
+1. Ensure the project dependencies (including optional `ingest` and `eval` extras) are synchronized in the local virtual environment:
    ```powershell
-   uv sync --locked --extra ingest
+   uv sync --locked --extra ingest --extra eval
    ```
 2. Verify the Python interpreter resolved by `uv`:
    ```powershell
@@ -150,6 +150,16 @@ Run a live end-to-end Baseline RAG smoke test:
 ```powershell
 uv run --locked --extra ingest python scripts/ask.py --query "How does a Kubernetes NetworkPolicy restrict pod egress traffic?" --live
 ```
+
+## Semantic Evaluation (Phase 4D)
+
+Phase 4D adds optional `ragas==0.4.4` (`Faithfulness`, `AnswerRelevancy`, `ContextPrecisionWithReference`, `ContextRecall`) and a structured `SemanticJudge` (`judge_answer_correctness`, `judge_answer_completeness`) routed through `BudgetedEvalGateway` (`DirectGeminiGatewayClient` + local CPU `all-MiniLM-L6-v2` embeddings, `allow_live_api=False` default).
+
+Separate semantic evaluation budgets in `.env`:
+- `EVAL_MAX_CALLS_PER_QUESTION=12`
+- `EVAL_MAX_CALLS_PER_RUN=120`
+- `EVAL_METRIC_TIMEOUT_SECONDS=30`
+- `EVAL_RUN_TIMEOUT_SECONDS=300`
 
 ## Running Tests & Quality Checks
 

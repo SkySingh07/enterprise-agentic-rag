@@ -19,6 +19,9 @@ dependencies = [
 ingest = [
     "llama-cloud>=2.20.0",
 ]
+eval = [
+    "ragas>=0.4.4",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
