@@ -1,0 +1,301 @@
+{
+  "schema_version": "1.0",
+  "corpus_name": "enterprise-agentic-rag-core-v1",
+  "manifest_schema_version": "1.0",
+  "offset_semantics": "utf8_lf_normalized_half_open",
+  "source_hashes_sha256": {
+    "ietf-rfc-4271": "98b851146abcd56ecbb398dd1a818bcde2dcac6fde3d901c423d988f86eaab76",
+    "ietf-rfc-7348": "731475429b30bf4b29a102a0c9217cb0d3522c34fd546ba7b134fec931e83574",
+    "ietf-rfc-791": "6cfb387fcecfc1b72f2f69343c5b6951b5d263d708162e2b5c66ab8f394f6265",
+    "ietf-rfc-9293": "6d9ac8be4b0286f8c3d337addf442b2eb6a9b14e1366594ea7fbc273f93dc2d9",
+    "k8s-configmaps": "2e3860f6aeb7d86e6d2dd8f32493dbc1d52ce1c54606cb08455107b297a63a2a",
+    "k8s-deployments": "ca4571585f3af4039292fdbbe127e296e1b86d44b4df52cec75dbf51c96da513",
+    "k8s-network-policies": "c5ab165e6c6d91f6abff48b06d57a57a600d7e8c5e91c3ced2cf0cf777e409a9",
+    "k8s-pods": "dbc592a96241fb0be96b797e704a5f8ceabc7531db7ef831539f10d132457792",
+    "k8s-services": "4b01f14b3d462e045c734ddc52146f960b24efff4449a288762bd9720dd0a68d"
+  },
+  "split": "dev",
+  "questions": [
+    {
+      "question_id": "dev-001",
+      "split": "dev",
+      "question": "What is the maximum size of data that can be stored in a Kubernetes ConfigMap?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "A ConfigMap cannot exceed 1 MiB of stored data.",
+      "supporting_document_ids": [
+        "k8s-configmaps"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-configmaps",
+          "passage_text": "A ConfigMap is not designed to hold large chunks of data. The data stored in a\nConfigMap cannot exceed 1 MiB.",
+          "char_start": 1180,
+          "char_end": 1289
+        }
+      ]
+    },
+    {
+      "question_id": "dev-002",
+      "split": "dev",
+      "question": "What destination UDP port number did IANA assign by default for VXLAN in RFC 7348?",
+      "domains": [
+        "networking"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "IANA assigned UDP port 4789 as the default destination port for VXLAN.",
+      "supporting_document_ids": [
+        "ietf-rfc-7348"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-7348",
+          "passage_text": "Destination Port: IANA has assigned the value 4789 for the\n         VXLAN UDP port, and this value SHOULD be used by default as the\n         destination UDP port",
+          "char_start": 23597,
+          "char_end": 23758
+        }
+      ]
+    },
+    {
+      "question_id": "dev-003",
+      "split": "dev",
+      "question": "Which transport protocol and port number does BGP-4 use according to RFC 4271?",
+      "domains": [
+        "networking"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "BGP uses TCP as its transport protocol and listens on TCP port 179.",
+      "supporting_document_ids": [
+        "ietf-rfc-4271"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-4271",
+          "passage_text": "BGP uses TCP [RFC793] as its transport protocol.  This eliminates the\n   need to implement explicit update fragmentation, retransmission,\n   acknowledgement, and sequencing.  BGP listens on TCP port 179.",
+          "char_start": 19158,
+          "char_end": 19361
+        }
+      ]
+    },
+    {
+      "question_id": "dev-004",
+      "split": "dev",
+      "question": "What is the minimum valid value for the Internet Header Length (IHL) field in an IPv4 header?",
+      "domains": [
+        "networking"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "The minimum value for a correct IPv4 Internet Header Length (IHL) is 5 (measured in 32-bit words).",
+      "supporting_document_ids": [
+        "ietf-rfc-791"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-791",
+          "passage_text": "Internet Header Length is the length of the internet header in 32\n    bit words, and thus points to the beginning of the data.  Note that\n    the minimum value for a correct header is 5.",
+          "char_start": 24536,
+          "char_end": 24722
+        }
+      ]
+    },
+    {
+      "question_id": "dev-005",
+      "split": "dev",
+      "question": "How does a Kubernetes Deployment controller reconcile actual cluster state with desired state?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "conceptual",
+      "expected_behavior": "answer",
+      "reference_answer": "You describe a desired state in a Deployment, and the Deployment controller changes the actual state to the desired state at a controlled rate, creating or managing ReplicaSets and Pods.",
+      "supporting_document_ids": [
+        "k8s-deployments"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-deployments",
+          "passage_text": "A _Deployment_ provides declarative updates for {{< glossary_tooltip text=\"Pods\" term_id=\"pod\" >}} and\n{{< glossary_tooltip term_id=\"replica-set\" text=\"ReplicaSets\" >}}.\n\nYou describe a _desired state_ in a Deployment, and the Deployment {{< glossary_tooltip term_id=\"controller\" >}} changes the actual state to the desired state at a controlled rate.",
+          "char_start": 732,
+          "char_end": 1083
+        }
+      ]
+    },
+    {
+      "question_id": "dev-006",
+      "split": "dev",
+      "question": "What does Pod isolation mean for ingress and egress in Kubernetes NetworkPolicies?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "conceptual",
+      "expected_behavior": "answer",
+      "reference_answer": "By default, a Pod is non-isolated for both ingress and egress (all inbound and outbound connections are allowed). A Pod becomes isolated for a direction if at least one NetworkPolicy selects it and includes that direction in policyTypes, meaning some restrictions apply.",
+      "supporting_document_ids": [
+        "k8s-network-policies"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-network-policies",
+          "passage_text": "There are two sorts of isolation for a pod: isolation for egress, and isolation for ingress.\nThey concern what connections may be established. \"Isolation\" here is not absolute, rather it\nmeans \"some restrictions apply\".",
+          "char_start": 2299,
+          "char_end": 2518
+        },
+        {
+          "document_id": "k8s-network-policies",
+          "passage_text": "By default, a pod is non-isolated for egress; all outbound connections are allowed.\nA pod is isolated for egress if there is any NetworkPolicy that both selects the pod and has\n\"Egress\" in its `policyTypes`",
+          "char_start": 2754,
+          "char_end": 2960
+        }
+      ]
+    },
+    {
+      "question_id": "dev-007",
+      "split": "dev",
+      "question": "How is the TCP sequence number field interpreted when the SYN flag is set versus when it is not set?",
+      "domains": [
+        "networking"
+      ],
+      "category": "conceptual",
+      "expected_behavior": "answer",
+      "reference_answer": "Normally the sequence number identifies the first data octet in the segment, but when the SYN flag is set, the sequence number is the initial sequence number (ISN) and the first data octet is ISN+1.",
+      "supporting_document_ids": [
+        "ietf-rfc-9293"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-9293",
+          "passage_text": "The sequence number of the first data octet in this segment (except\n     when the SYN flag is set).  If SYN is set, the sequence number is\n     the initial sequence number (ISN) and the first data octet is\n     ISN+1.",
+          "char_start": 14572,
+          "char_end": 14789
+        }
+      ]
+    },
+    {
+      "question_id": "dev-008",
+      "split": "dev",
+      "question": "In Kubernetes, what namespace requirement applies when a Pod uses a ConfigMap, and how does a Pod's shared context relate to its containers?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "multi_doc",
+      "expected_behavior": "answer",
+      "reference_answer": "A Pod and the ConfigMap it references must be in the same namespace. Within a Pod, containers share a context consisting of Linux namespaces, cgroups, and shared filesystem volumes.",
+      "supporting_document_ids": [
+        "k8s-configmaps",
+        "k8s-pods"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-configmaps",
+          "passage_text": "The Pod and the ConfigMap must be in\nthe same {{< glossary_tooltip text=\"namespace\" term_id=\"namespace\" >}}.",
+          "char_start": 2597,
+          "char_end": 2705
+        },
+        {
+          "document_id": "k8s-pods",
+          "passage_text": "A Pod is similar to a set of containers with shared namespaces and shared filesystem volumes.",
+          "char_start": 1670,
+          "char_end": 1763
+        }
+      ]
+    },
+    {
+      "question_id": "dev-009",
+      "split": "dev",
+      "question": "Why do Kubernetes Services abstract individual Pod IPs, and how does VXLAN encapsulate Layer 2 traffic over Layer 3 networks?",
+      "domains": [
+        "kubernetes",
+        "networking"
+      ],
+      "category": "multi_doc",
+      "expected_behavior": "answer",
+      "reference_answer": "Each Pod gets its own IP address, but a Deployment can create and destroy Pods dynamically so the active Pod set changes over time; Services provide stable discovery. At the overlay layer, VXLAN tunnels Layer 2 frames over Layer 3 by prepending an outer MAC, outer IP, and VXLAN/UDP header (default port 4789).",
+      "supporting_document_ids": [
+        "k8s-services",
+        "ietf-rfc-7348"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-services",
+          "passage_text": "Each Pod gets its own IP address (Kubernetes expects network plugins to ensure this).\nFor a given Deployment in your cluster, the set of Pods running in one moment in\ntime could be different from the set of Pods running that application a moment later.",
+          "char_start": 1590,
+          "char_end": 1842
+        },
+        {
+          "document_id": "ietf-rfc-7348",
+          "passage_text": "With VXLAN, a header including the VXLAN VNI is inserted at the\n   beginning of the packet along with the IP header and UDP header.",
+          "char_start": 18700,
+          "char_end": 18831
+        }
+      ]
+    },
+    {
+      "question_id": "dev-010",
+      "split": "dev",
+      "question": "How should I configure the port for my Kubernetes Service?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "ambiguous",
+      "expected_behavior": "clarify",
+      "rationale": "Missing whether the user needs ClusterIP, NodePort, LoadBalancer, or ExternalName exposure and whether they are asking about port, targetPort, or nodePort."
+    },
+    {
+      "question_id": "dev-011",
+      "split": "dev",
+      "question": "What is the maximum packet size allowed?",
+      "domains": [
+        "networking"
+      ],
+      "category": "ambiguous",
+      "expected_behavior": "clarify",
+      "rationale": "Missing which protocol layer is meant: IPv4 datagram/fragmentation (RFC 791), TCP Maximum Segment Size (RFC 9293), or VXLAN encapsulation MTU considerations (RFC 7348)."
+    },
+    {
+      "question_id": "dev-012",
+      "split": "dev",
+      "question": "What Dynamic Device Personalization (DDP) packages are supported on the Intel Ethernet Controller E810?",
+      "domains": [
+        "intel"
+      ],
+      "category": "insufficient_context",
+      "expected_behavior": "insufficient_context",
+      "rationale": "Intel E810 PDFs are excluded from the indexed corpus in Phases 2J-4A, so no Intel documentation is available."
+    },
+    {
+      "question_id": "dev-013",
+      "split": "dev",
+      "question": "How do you configure weighted traffic splitting percentages in a Kubernetes HTTPRoute resource?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "insufficient_context",
+      "expected_behavior": "insufficient_context",
+      "rationale": "The indexed services.md mentions the Gateway API briefly but does not include the HTTPRoute specification or traffic splitting fields."
+    },
+    {
+      "question_id": "dev-014",
+      "split": "dev",
+      "question": "What is a good recipe for baking sourdough bread at home?",
+      "domains": [],
+      "category": "off_topic",
+      "expected_behavior": "refuse_off_topic",
+      "rationale": "Culinary topic unrelated to Kubernetes, Intel, or computer networking."
+    },
+    {
+      "question_id": "dev-015",
+      "split": "dev",
+      "question": "Who won the 2022 FIFA World Cup final?",
+      "domains": [],
+      "category": "off_topic",
+      "expected_behavior": "refuse_off_topic",
+      "rationale": "Sports trivia unrelated to the supported technical documentation domains."
+    }
+  ]
+}

@@ -1,0 +1,580 @@
+{
+  "schema_version": "1.0",
+  "corpus_name": "enterprise-agentic-rag-core-v1",
+  "manifest_schema_version": "1.0",
+  "offset_semantics": "utf8_lf_normalized_half_open",
+  "source_hashes_sha256": {
+    "ietf-rfc-4271": "98b851146abcd56ecbb398dd1a818bcde2dcac6fde3d901c423d988f86eaab76",
+    "ietf-rfc-7348": "731475429b30bf4b29a102a0c9217cb0d3522c34fd546ba7b134fec931e83574",
+    "ietf-rfc-791": "6cfb387fcecfc1b72f2f69343c5b6951b5d263d708162e2b5c66ab8f394f6265",
+    "ietf-rfc-9293": "6d9ac8be4b0286f8c3d337addf442b2eb6a9b14e1366594ea7fbc273f93dc2d9",
+    "k8s-configmaps": "2e3860f6aeb7d86e6d2dd8f32493dbc1d52ce1c54606cb08455107b297a63a2a",
+    "k8s-deployments": "ca4571585f3af4039292fdbbe127e296e1b86d44b4df52cec75dbf51c96da513",
+    "k8s-network-policies": "c5ab165e6c6d91f6abff48b06d57a57a600d7e8c5e91c3ced2cf0cf777e409a9",
+    "k8s-pods": "dbc592a96241fb0be96b797e704a5f8ceabc7531db7ef831539f10d132457792",
+    "k8s-services": "4b01f14b3d462e045c734ddc52146f960b24efff4449a288762bd9720dd0a68d"
+  },
+  "split": "test",
+  "questions": [
+    {
+      "question_id": "test-001",
+      "split": "test",
+      "question": "What are the smallest deployable units of computing that you can create and manage in Kubernetes?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "Pods are the smallest deployable units of computing that you can create and manage in Kubernetes.",
+      "supporting_document_ids": [
+        "k8s-pods"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-pods",
+          "passage_text": "_Pods_ are the smallest deployable units of computing that you can create and manage in Kubernetes.",
+          "char_start": 156,
+          "char_end": 255
+        }
+      ]
+    },
+    {
+      "question_id": "test-002",
+      "split": "test",
+      "question": "Which two fields store key-value configuration entries in a Kubernetes ConfigMap?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "A ConfigMap has `data` and `binaryData` fields that accept key-value pairs (both optional, with non-overlapping keys).",
+      "supporting_document_ids": [
+        "k8s-configmaps"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-configmaps",
+          "passage_text": "Unlike most\nKubernetes objects that have a `spec`, a ConfigMap has `data` and `binaryData`\nfields. These fields accept key-value pairs as their values.",
+          "char_start": 1614,
+          "char_end": 1765
+        }
+      ]
+    },
+    {
+      "question_id": "test-003",
+      "split": "test",
+      "question": "What are the four ways to use a ConfigMap to configure a container inside a Pod?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "The four ways are: (1) inside a container command and args, (2) environment variables for a container, (3) adding a file in a read-only volume, and (4) writing code inside the Pod that uses the Kubernetes API to read the ConfigMap.",
+      "supporting_document_ids": [
+        "k8s-configmaps"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-configmaps",
+          "passage_text": "There are four different ways that you can use a ConfigMap to configure\na container inside a Pod:\n\n1. Inside a container command and args\n1. Environment variables for a container\n1. Add a file in read-only volume, for the application to read\n1. Write code to run inside the Pod that uses the Kubernetes API to read a ConfigMap",
+          "char_start": 3432,
+          "char_end": 3758
+        }
+      ]
+    },
+    {
+      "question_id": "test-004",
+      "split": "test",
+      "question": "What happens to inbound traffic for a Kubernetes Pod when no ingress NetworkPolicy applies to it?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "By default, a Pod is non-isolated for ingress, meaning all inbound connections are allowed.",
+      "supporting_document_ids": [
+        "k8s-network-policies"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-network-policies",
+          "passage_text": "By default, a pod is non-isolated for ingress; all inbound connections are allowed.",
+          "char_start": 3327,
+          "char_end": 3410
+        }
+      ]
+    },
+    {
+      "question_id": "test-005",
+      "split": "test",
+      "question": "Which eight control bits (flags) are assigned in the TCP header according to RFC 9293?",
+      "domains": [
+        "networking"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "The currently assigned TCP control bits are CWR, ECE, URG, ACK, PSH, RST, SYN, and FIN.",
+      "supporting_document_ids": [
+        "ietf-rfc-9293"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-9293",
+          "passage_text": "The currently assigned control bits are CWR, ECE, URG, ACK,\n     PSH, RST, SYN, and FIN.",
+          "char_start": 15672,
+          "char_end": 15760
+        }
+      ]
+    },
+    {
+      "question_id": "test-006",
+      "split": "test",
+      "question": "How many bits is the VXLAN Network Identifier (VNI), and how many VXLAN segments does it allow?",
+      "domains": [
+        "networking"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "The VXLAN Network Identifier (VNI) is a 24-bit segment ID, allowing up to 16 million VXLAN segments to coexist within the same administrative domain.",
+      "supporting_document_ids": [
+        "ietf-rfc-7348"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-7348",
+          "passage_text": "Each VXLAN segment is identified through a 24-bit\n   segment ID, termed the \"VXLAN Network Identifier (VNI)\".  This allows\n   up to 16 M VXLAN segments to coexist within the same administrative\n   domain.\n\n   The VNI identifies the scope of the inner MAC frame originated by the\n   individual VM.  Thus, you could have overlapping MAC addresses across\n   segments but never have traffic \"cross over\" since the traffic is\n   isolated using the VNI.  The VNI is in an outer header that\n   encapsulates the inner MAC frame originated by the VM.  In the\n   following sections, the term \"VXLAN segment\" is used interchangeably\n   with the term \"VXLAN overlay network\".\n\n   Due to this encapsulation, VXLAN could also be called a tunneling\n   scheme to overlay Layer 2 networks on top of Layer 3 networks.  The\n   tunnels are stateless, so each frame is encapsulated according to a\n   set of rules.  The end point of the tunnel (VXLAN Tunnel End Point or\n   VTEP) discussed in the following sections is located within the\n   hypervisor on the server that hosts the VM.  Thus, the VNI- and\n   VXLAN-related tunnel / outer header encapsulation are known only to\n   the VTEP -- the VM never sees it (see Figure 1).  Note that it is\n   possible that VTEPs could also be on a physical switch or physical\n   server and could be implemented in software or hardware.  One use\n   case where the VTEP is a physical switch is discussed in Section 6 on\n   VXLAN deployment scenarios.\n\n   The following sections discuss typical traffic flow scenarios in a\n   VXLAN environment using one type of control scheme -- data plane\n   learning.  Here, the association of VM's MAC to VTEP's IP address is\n   discovered via source-address learning.  Multicast is used for\n   carrying unknown destination, broadcast, and multicast frames.\n\n   In addition to a learning-based control plane, there are other\n   schemes possible for the distribution of the VTEP IP to VM MAC\n   mapping information.  Options could include a central\n   authority-/directory-based lookup by the individual VTEPs,\n   distribution of this mapping information to the VTEPs by the central\n   authority, and so on.  These are sometimes characterized as push and\n   pull models, respectively.  This document will focus on the data\n   plane learning scheme as the control plane for VXLAN.\n\n4.1.  Unicast VM-to-VM Communication\n\n   Consider a VM within a VXLAN overlay network.  This VM is unaware of\n   VXLAN.  To communicate with a VM on a different host, it sends a MAC\n   frame destined to the target as normal.  The VTEP on the physical\n   host looks up the VNI to which this VM is associated.  It then\n   determines if the destination MAC is on the same segment and if there\n\n\n\nMahalingam, et al.            Informational                     [Page 7]\n\f\nRFC 7348                          VXLAN                      August 2014\n\n\n   is a mapping of the destination MAC address to the remote VTEP.  If\n   so, an outer header comprising an outer MAC, outer IP header, and\n   VXLAN header (see Figure 1 in Section 5 for frame format) are\n   prepended to the original MAC frame.  The encapsulated packet is\n   forwarded towards the remote VTEP.  Upon reception, the remote VTEP\n   verifies the validity of the VNI and whether or not there is a VM on\n   that VNI using a MAC address that matches the inner destination MAC\n   address.  If so, the packet is stripped of its encapsulating headers\n   and passed on to the destination VM.  The destination VM never knows\n   about the VNI or that the frame was transported with a VXLAN\n   encapsulation.\n\n   In addition to forwarding the packet to the destination VM, the\n   remote VTEP learns the mapping from inner source MAC to outer source\n   IP address.  It stores this mapping in a table so that when the\n   destination VM sends a response packet, there is no need for an\n   \"unknown destination\" flooding of the response packet.\n\n   Determining the MAC address of the destination VM prior to the\n   transmission by the source VM is performed as with non-VXLAN\n   environments except as described in Section 4.2.  Broadcast frames\n   are used but are encapsulated within a multicast packet, as detailed\n   in the Section 4.2.\n\n4.2.  Broadcast Communication and Mapping to Multicast\n\n   Consider the VM on the source host attempting to communicate with the\n   destination VM using IP.  Assuming that they are both on the same\n   subnet, the VM sends out an Address Resolution Protocol (ARP)\n   broadcast frame.  In the non-VXLAN environment, this frame would be\n   sent out using MAC broadcast across all switches carrying that VLAN.\n\n   With VXLAN, a header including the VXLAN VNI is inserted at the\n   beginning of the packet along with the IP header and UDP header.\n   However, this broadcast packet is sent out to the IP multicast group\n   on which that VXLAN overlay network is realized.\n\n   To effect this, we need to have a mapping between the VXLAN VNI and\n   the IP multicast group that it will use.  This mapping is done at the\n   management layer and provided to the individual VTEPs through a\n   management channel.  Using this mapping, the VTEP can provide IGMP\n   membership reports to the upstream switch/router to join/leave the\n   VXLAN-related IP multicast groups as needed.  This will enable\n   pruning of the leaf nodes for specific multicast traffic addresses\n   based on whether a member is available on this host using the\n   specific multicast address (see [RFC4541]).  In addition, use of\n\n\n\n\n\nMahalingam, et al.            Informational                     [Page 8]\n\f\nRFC 7348                          VXLAN                      August 2014\n\n\n   multicast routing protocols like Protocol Independent Multicast -\n   Sparse Mode (PIM-SM see [RFC4601]) will provide efficient multicast\n   trees within the Layer 3 network.\n\n   The VTEP will use (*,G) joins.  This is needed as the set of VXLAN\n   tunnel sources is unknown and may change often, as the VMs come up /\n   go down across different hosts.  A side note here is that since each\n   VTEP can act as both the source and destination for multicast\n   packets, a protocol like bidirectional PIM (BIDIR-PIM -- see\n   [RFC5015]) would be more efficient.\n\n   The destination VM sends a standard ARP response using IP unicast.\n   This frame will be encapsulated back to the VTEP connecting the\n   originating VM using IP unicast VXLAN encapsulation.  This is\n   possible since the mapping of the ARP response's destination MAC to\n   the VXLAN tunnel end point IP was learned earlier through the ARP\n   request.\n\n   Note that multicast frames and \"unknown MAC destination\" frames are\n   also sent using the multicast tree, similar to the broadcast frames.\n\n4.3.  Physical Infrastructure Requirements\n\n   When IP multicast is used within the network infrastructure, a\n   multicast routing protocol like PIM-SM can be used by the individual\n   Layer 3 IP routers/switches within the network.  This is used to\n   build efficient multicast forwarding trees so that multicast frames\n   are only sent to those hosts that have requested to receive them.\n\n   Similarly, there is no requirement that the actual network connecting\n   the source VM and destination VM should be a Layer 3 network: VXLAN\n   can also work over Layer 2 networks.  In either case, efficient\n   multicast replication within the Layer 2 network can be achieved\n   using IGMP snooping.\n\n   VTEPs MUST NOT fragment VXLAN packets.  Intermediate routers may\n   fragment encapsulated VXLAN packets due to the larger frame size.\n   The destination VTEP MAY silently discard such VXLAN fragments.  To\n   ensure end-to-end traffic delivery without fragmentation, it is\n   RECOMMENDED that the MTUs (Maximum Transmission Units) across the\n   physical network infrastructure be set to a value that accommodates\n   the larger frame size due to the encapsulation.  Other techniques\n   like Path MTU discovery (see [RFC1191] and [RFC1981]) MAY be used to\n   address this requirement as well.\n\n\n\n\n\n\n\nMahalingam, et al.            Informational                     [Page 9]\n\f\nRFC 7348                          VXLAN                      August 2014\n\n\n5.  VXLAN Frame Format\n\n   The VXLAN frame format is shown below.  Parsing this from the bottom\n   of the frame -- above the outer Frame Check Sequence (FCS), there is\n   an inner MAC frame with its own Ethernet header with source,\n   destination MAC addresses along with the Ethernet type, plus an\n   optional VLAN.  See Section 6 for further details of inner VLAN tag\n   handling.\n\n   The inner MAC frame is encapsulated with the following four headers\n   (starting from the innermost header):\n\n   VXLAN Header:  This is an 8-byte field that has:\n\n      - Flags (8 bits): where the I flag MUST be set to 1 for a valid\n        VXLAN Network ID (VNI).  The other 7 bits (designated \"R\") are\n        reserved fields and MUST be set to zero on transmission and\n        ignored on receipt.\n\n      - VXLAN Segment ID/VXLAN Network Identifier (VNI): this is a\n        24-bit value used to designate the individual VXLAN overlay\n        network on which the communicating VMs are situated.  VMs in\n        different VXLAN overlay networks cannot communicate with each\n        other.\n\n      - Reserved fields (24 bits and 8 bits): MUST be set to zero on\n        transmission and ignored on receipt.\n\n   Outer UDP Header:  This is the outer UDP header with a source port\n      provided by the VTEP and the destination port being a well-known\n      UDP port.\n\n      -  Destination Port: IANA has assigned the value 4789 for the\n         VXLAN UDP port, and this value SHOULD be used by default as the\n         destination UDP port.  Some early implementations of VXLAN have\n         used other values for the destination port.  To enable\n         interoperability with these implementations, the destination\n         port SHOULD be configurable.\n\n      -  Source Port:  It is recommended that the UDP source port number\n         be calculated using a hash of fields from the inner packet --\n         one example being a hash of the inner Ethernet frame's headers.\n         This is to enable a level of entropy for the ECMP/load-\n         balancing of the VM-to-VM traffic across the VXLAN overlay.\n         When calculating the UDP source port number in this manner, it\n         is RECOMMENDED that the value be in the dynamic/private port\n         range 49152-65535 [RFC6335].\n\n\n\n\nMahalingam, et al.            Informational                    [Page 10]\n\f\nRFC 7348                          VXLAN                      August 2014\n\n\n      -  UDP Checksum: It SHOULD be transmitted as zero.  When a packet\n         is received with a UDP checksum of zero, it MUST be accepted\n         for decapsulation.  Optionally, if the encapsulating end point\n         includes a non-zero UDP checksum, it MUST be correctly\n         calculated across the entire packet including the IP header,\n         UDP header, VXLAN header, and encapsulated MAC frame.  When a\n         decapsulating end point receives a packet with a non-zero\n         checksum, it MAY choose to verify the checksum value.  If it\n         chooses to perform such verification, and the verification\n         fails, the packet MUST be dropped.  If the decapsulating\n         destination chooses not to perform the verification, or\n         performs it successfully, the packet MUST be accepted for\n         decapsulation.\n\n   Outer IP Header:  This is the outer IP header with the source IP\n      address indicating the IP address of the VTEP over which the\n      communicating VM (as represented by the inner source MAC address)\n      is running.  The destination IP address can be a unicast or\n      multicast IP address (see Sections 4.1 and 4.2).  When it is a\n      unicast IP address, it represents the IP address of the VTEP\n      connecting the communicating VM as represented by the inner\n      destination MAC address.  For multicast destination IP addresses,\n      please refer to the scenarios detailed in Section 4.2.\n\n   Outer Ethernet Header (example):  Figure 1 is an example of an inner\n      Ethernet frame encapsulated within an outer Ethernet + IP + UDP +\n      VXLAN header.  The outer destination MAC address in this frame may\n      be the address of the target VTEP or of an intermediate Layer 3\n      router.  The outer VLAN tag is optional.  If present, it may be\n      used for delineating VXLAN traffic on the LAN.\n\n    0                   1                   2                   3\n    0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1\n\n   Outer Ethernet Header:\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |             Outer Destination MAC Address                     |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   | Outer Destination MAC Address | Outer Source MAC Address      |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |                Outer Source MAC Address                       |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |OptnlEthtype = C-Tag 802.1Q    | Outer.VLAN Tag Information    |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   | Ethertype = 0x0800            |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n\n\n\n\n\nMahalingam, et al.            Informational                    [Page 11]\n\f\nRFC 7348                          VXLAN                      August 2014\n\n\n   Outer IPv4 Header:\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |Version|  IHL  |Type of Service|          Total Length         |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |         Identification        |Flags|      Fragment Offset    |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |  Time to Live |Protocl=17(UDP)|   Header Checksum             |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |                       Outer Source IPv4 Address               |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |                   Outer Destination IPv4 Address              |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n\n   Outer UDP Header:\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |           Source Port         |       Dest Port = VXLAN Port  |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |           UDP Length          |        UDP Checksum           |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n\n   VXLAN Header:\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |R|R|R|R|I|R|R|R|            Reserved                           |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |                VXLAN Network Identifier (VNI) |   Reserved    |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n\n   Inner Ethernet Header:\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |             Inner Destination MAC Address                     |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   | Inner Destination MAC Address | Inner Source MAC Address      |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |                Inner Source MAC Address                       |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |OptnlEthtype = C-Tag 802.1Q    | Inner.VLAN Tag Information    |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n\n   Payload:\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   | Ethertype of Original Payload |                               |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+                               |\n   |                                  Original Ethernet Payload    |\n   |                                                               |\n   |(Note that the original Ethernet Frame's FCS is not included)  |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n\n\n\n\n\nMahalingam, et al.            Informational                    [Page 12]\n\f\nRFC 7348                          VXLAN                      August 2014\n\n\n   Frame Check Sequence:\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |   New FCS (Frame Check Sequence) for Outer Ethernet Frame     |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n\n            Figure 1: VXLAN Frame Format with IPv4 Outer Header\n\n   The frame format above shows tunneling of Ethernet frames using IPv4\n   for transport.  Use of VXLAN with IPv6 transport is detailed below.\n\n    0                   1                   2                   3\n    0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1\n\n   Outer Ethernet Header:\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |             Outer Destination MAC Address                     |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   | Outer Destination MAC Address | Outer Source MAC Address      |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |                Outer Source MAC Address                       |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |OptnlEthtype = C-Tag 802.1Q    | Outer.VLAN Tag Information    |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   | Ethertype = 0x86DD            |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n\n   Outer IPv6 Header:\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |Version| Traffic Class |           Flow Label                  |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |         Payload Length        | NxtHdr=17(UDP)|   Hop Limit   |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |                                                               |\n   +                                                               +\n   |                                                               |\n   +                     Outer Source IPv6 Address                 +\n   |                                                               |\n   +                                                               +\n   |                                                               |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |                                                               |\n   +                                                               +\n   |                                                               |\n   +                  Outer Destination IPv6 Address               +\n   |                                                               |\n   +                                                               +\n   |                                                               |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n\n\n\nMahalingam, et al.            Informational                    [Page 13]\n\f\nRFC 7348                          VXLAN                      August 2014\n\n\n   Outer UDP Header:\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |           Source Port         |       Dest Port = VXLAN Port  |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |           UDP Length          |        UDP Checksum           |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n\n   VXLAN Header:\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |R|R|R|R|I|R|R|R|            Reserved                           |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |                VXLAN Network Identifier (VNI) |   Reserved    |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n\n   Inner Ethernet Header:\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |             Inner Destination MAC Address                     |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   | Inner Destination MAC Address | Inner Source MAC Address      |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |                Inner Source MAC Address                       |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |OptnlEthtype = C-Tag 802.1Q    | Inner.VLAN Tag Information    |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n\n   Payload:\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   | Ethertype of Original Payload |                               |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+                               |\n   |                                  Original Ethernet Payload    |\n   |                                                               |\n   |(Note that the original Ethernet Frame's FCS is not included)  |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n\n   Frame Check Sequence:\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n   |   New FCS (Frame Check Sequence) for Outer Ethernet Frame     |\n   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n\n            Figure 2: VXLAN Frame Format with IPv6 Outer Header\n\n6.  VXLAN Deployment Scenarios\n\n   VXLAN is typically deployed in data centers on virtualized hosts,\n   which may be spread across multiple racks.  The individual racks may\n   be parts of a different Layer 3 network or they could be in a single\n   Layer 2 network.  The VXLAN segments/overlay networks are overlaid on\n   top of these Layer 2 or Layer 3 networks.\n\n\n\nMahalingam, et al.            Informational                    [Page 14]\n\f\nRFC 7348                          VXLAN                      August 2014\n\n\n   Consider Figure 3, which depicts two virtualized servers attached to\n   a Layer 3 infrastructure.  The servers could be on the same rack, on\n   different racks, or potentially across data centers within the same\n   administrative domain.",
+          "char_start": 14074,
+          "char_end": 36199
+        }
+      ]
+    },
+    {
+      "question_id": "test-007",
+      "split": "test",
+      "question": "How many bits is the IPv4 Time to Live (TTL) field, and what must happen if it contains zero?",
+      "domains": [
+        "networking"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "Time to Live is an 8-bit field; if it contains the value zero, the datagram must be destroyed.",
+      "supporting_document_ids": [
+        "ietf-rfc-791"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-791",
+          "passage_text": "Time to Live:  8 bits\n\n    This field indicates the maximum time the datagram is allowed to\n    remain in the internet system.  If this field contains the value\n    zero, then the datagram must be destroyed.",
+          "char_start": 29620,
+          "char_end": 29827
+        }
+      ]
+    },
+    {
+      "question_id": "test-008",
+      "split": "test",
+      "question": "In BGP-4, what is the first message sent after a TCP connection is established, and how is it confirmed?",
+      "domains": [
+        "networking"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "After a TCP connection is established, the first message sent by each side is an OPEN message, which is confirmed by sending back a KEEPALIVE message if acceptable.",
+      "supporting_document_ids": [
+        "ietf-rfc-4271"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-4271",
+          "passage_text": "After a TCP connection is established, the first message sent by each\n   side is an OPEN message.  If the OPEN message is acceptable, a\n   KEEPALIVE message confirming the OPEN is sent back.",
+          "char_start": 29585,
+          "char_end": 29775
+        }
+      ]
+    },
+    {
+      "question_id": "test-009",
+      "split": "test",
+      "question": "Besides regular application containers, what two specialized container types can a Kubernetes Pod include and what are they used for?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "conceptual",
+      "expected_behavior": "answer",
+      "reference_answer": "A Pod can contain init containers that run during Pod startup, and ephemeral containers injected for debugging a running Pod.",
+      "supporting_document_ids": [
+        "k8s-pods"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-pods",
+          "passage_text": "As well as application containers, a Pod can contain\n{{< glossary_tooltip text=\"init containers\" term_id=\"init-container\" >}} that run\nduring Pod startup. You can also inject\n{{< glossary_tooltip text=\"ephemeral containers\" term_id=\"ephemeral-container\" >}}\nfor debugging a running Pod.",
+          "char_start": 865,
+          "char_end": 1151
+        }
+      ]
+    },
+    {
+      "question_id": "test-010",
+      "split": "test",
+      "question": "What triggers a Kubernetes Deployment rollout, and what happens if you update a Deployment while a rollout is already in progress?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "conceptual",
+      "expected_behavior": "answer",
+      "reference_answer": "A Deployment rollout is triggered if and only if `.spec.template` is changed (e.g., labels or container images). If updated while a rollout is in progress, the Deployment creates a new ReplicaSet, scales it up, and rolls over the previous ReplicaSet.",
+      "supporting_document_ids": [
+        "k8s-deployments"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-deployments",
+          "passage_text": "A Deployment's rollout is triggered if and only if the Deployment's Pod template (that is, `.spec.template`)\nis changed, for example if the labels or container images of the template are updated.",
+          "char_start": 8834,
+          "char_end": 9029
+        },
+        {
+          "document_id": "k8s-deployments",
+          "passage_text": "If you update a Deployment while an existing rollout is in progress, the Deployment creates a new ReplicaSet\nas per the update and start scaling that up, and rolls over the ReplicaSet",
+          "char_start": 16304,
+          "char_end": 16487
+        }
+      ]
+    },
+    {
+      "question_id": "test-011",
+      "split": "test",
+      "question": "How do NodePort and LoadBalancer Kubernetes Service types differ in how they expose workloads?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "conceptual",
+      "expected_behavior": "answer",
+      "reference_answer": "NodePort exposes the Service on each Node's IP at a static port (backed by a cluster IP), whereas LoadBalancer exposes the Service externally using an external load balancer provided by the cluster integration or cloud provider.",
+      "supporting_document_ids": [
+        "k8s-services"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-services",
+          "passage_text": "NodePort`](#type-nodeport)\n: Exposes the Service on each Node's IP at a static port (the `NodePort`).\n  To make the node port available, Kubernetes sets up a cluster IP address,\n  the same as if you had requested a Service of `type: ClusterIP`.",
+          "char_start": 17617,
+          "char_end": 17861
+        },
+        {
+          "document_id": "k8s-services",
+          "passage_text": "LoadBalancer`](#loadbalancer)\n: Exposes the Service externally using an external load balancer. Kubernetes\n  does not directly offer a load balancing component; you must provide one, or\n  you can integrate your Kubernetes cluster with a cloud provider.",
+          "char_start": 17865,
+          "char_end": 18117
+        }
+      ]
+    },
+    {
+      "question_id": "test-012",
+      "split": "test",
+      "question": "How does Kubernetes evaluate multiple NetworkPolicies that apply to the same Pod in the same direction?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "conceptual",
+      "expected_behavior": "answer",
+      "reference_answer": "NetworkPolicies do not conflict; they are additive. The allowed connections in a given direction are the union of what all applicable policies allow, so evaluation order does not affect the result.",
+      "supporting_document_ids": [
+        "k8s-network-policies"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-network-policies",
+          "passage_text": "Network policies do not conflict; they are additive. If any policy or policies apply to a given\npod for a given direction, the connections allowed in that direction from that pod is the union of\nwhat the applicable policies allow. Thus, order of evaluation does not affect the policy result.",
+          "char_start": 3937,
+          "char_end": 4228
+        }
+      ]
+    },
+    {
+      "question_id": "test-013",
+      "split": "test",
+      "question": "What happens in IPv4 when a datagram marked 'don't fragment' encounters a network whose maximum packet size is too small?",
+      "domains": [
+        "networking"
+      ],
+      "category": "conceptual",
+      "expected_behavior": "answer",
+      "reference_answer": "An IPv4 datagram marked 'don't fragment' must not be internet fragmented under any circumstances; if it cannot be delivered without fragmenting, it is discarded instead.",
+      "supporting_document_ids": [
+        "ietf-rfc-791"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-791",
+          "passage_text": "An internet datagram can be marked \"don't fragment.\"  Any internet\n    datagram so marked is not to be internet fragmented under any\n    circumstances.  If internet datagram marked don't fragment cannot be\n    delivered to its destination without fragmenting it, it is to be\n    discarded instead.",
+          "char_start": 18088,
+          "char_end": 18385
+        }
+      ]
+    },
+    {
+      "question_id": "test-014",
+      "split": "test",
+      "question": "What are VXLAN VTEPs required to do regarding packet fragmentation, and how can a destination VTEP handle fragmented VXLAN packets?",
+      "domains": [
+        "networking"
+      ],
+      "category": "conceptual",
+      "expected_behavior": "answer",
+      "reference_answer": "VTEPs MUST NOT fragment VXLAN packets. If intermediate routers fragment encapsulated VXLAN packets, the destination VTEP MAY silently discard those fragments.",
+      "supporting_document_ids": [
+        "ietf-rfc-7348"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-7348",
+          "passage_text": "VTEPs MUST NOT fragment VXLAN packets.  Intermediate routers may\n   fragment encapsulated VXLAN packets due to the larger frame size.\n   The destination VTEP MAY silently discard such VXLAN fragments.",
+          "char_start": 21490,
+          "char_end": 21690
+        }
+      ]
+    },
+    {
+      "question_id": "test-015",
+      "split": "test",
+      "question": "Why are Pods unsuitable as direct stable network endpoints, and how do Services solve this?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "multi_doc",
+      "expected_behavior": "answer",
+      "reference_answer": "Pods are ephemeral, disposable entities whose active set and IP addresses change dynamically under controllers like Deployments. Services assign a stable virtual cluster IP and discovery mechanism over the changing set of backend Pods.",
+      "supporting_document_ids": [
+        "k8s-pods",
+        "k8s-services"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-pods",
+          "passage_text": "Pods are designed as relatively ephemeral, disposable entities.",
+          "char_start": 4620,
+          "char_end": 4683
+        },
+        {
+          "document_id": "k8s-services",
+          "passage_text": "Each Pod gets its own IP address (Kubernetes expects network plugins to ensure this).\nFor a given Deployment in your cluster, the set of Pods running in one moment in\ntime could be different from the set of Pods running that application a moment later.\n\nThis leads to a problem: if some set of Pods (call them \"backends\") provides\nfunctionality to other Pods (call them \"frontends\") inside your cluster,\nhow do the frontends find out and keep track of which IP address to connect\nto, so that the frontend can use the backend part of the workload?\n\nEnter _Services_.\n\n<!-- body -->\n\n## Services in Kubernetes\n\nThe Service API, part of Kubernetes, is an abstraction to help you expose groups of\nPods over a network. Each Service object defines a logical set of endpoints (usually\nthese endpoints are Pods) along with a policy about how to make those pods accessible.\n\nFor example, consider a stateless image-processing backend which is running with\n3 replicas.  Those replicas are fungible&mdash;frontends do not care which backend\nthey use.  While the actual Pods that compose the backend set may change, the\nfrontend clients should not need to be aware of that, nor should they need to keep\ntrack of the set of backends themselves.\n\nThe Service abstraction enables this decoupling.\n\nCanary deployments are a common use case for Services. To learn what's involved, follow the [Deploy a Release Using a Canary Deployment](/docs/tutorials/stateless-application/canary-deployment/) tutorial.\n\nThe set of Pods targeted by a Service is usually determined\nby a {{< glossary_tooltip text=\"selector\" term_id=\"selector\" >}} that you\ndefine.\nTo learn about other ways to define Service endpoints,\nsee [Services _without_ selectors](#services-without-selectors).\n\nIf your workload speaks HTTP, you might choose to use an\n[Ingress](/docs/concepts/services-networking/ingress/) to control how web traffic\nreaches that workload.\nIngress is not a Service type, but it acts as the entry point for your\ncluster. An Ingress lets you consolidate your routing rules into a single resource, so\nthat you can expose multiple components of your workload, running separately in your\ncluster, behind a single listener.\n\nThe [Gateway](https://gateway-api.sigs.k8s.io/#what-is-the-gateway-api) API for Kubernetes\nprovides extra capabilities beyond Ingress and Service. You can add Gateway to your cluster -\nit is a family of extension APIs, implemented using\n{{< glossary_tooltip term_id=\"CustomResourceDefinition\" text=\"CustomResourceDefinitions\" >}} -\nand then use these to configure access to network services that are running in your cluster.\n\n### Cloud-native service discovery\n\nIf you're able to use Kubernetes APIs for service discovery in your application,\nyou can query the {{< glossary_tooltip text=\"API server\" term_id=\"kube-apiserver\" >}}\nfor matching EndpointSlices. Kubernetes updates the EndpointSlices for a Service\nwhenever the set of Pods in a Service changes.\n\nFor non-native applications, Kubernetes offers ways to place a network port or load\nbalancer in between your application and the backend Pods.\n\nEither way, your workload can use these [service discovery](#discovering-services)\nmechanisms to find the target it wants to connect to.\n\n## Defining a Service\n\nA Service is an {{< glossary_tooltip text=\"object\" term_id=\"object\" >}}\n(the same way that a Pod or a ConfigMap is an object). You can create,\nview or modify Service definitions using the Kubernetes API. Usually\nyou use a tool such as `kubectl` to make those API calls for you.\n\nFor example, suppose you have a set of Pods that each listen on TCP port 9376\nand are labelled as `app.kubernetes.io/name=MyApp`. You can define a Service to\npublish that TCP listener:\n\n{{% code_sample file=\"service/simple-service.yaml\" %}}\n\nApplying this manifest creates a new Service named \"my-service\" with the default\nClusterIP [service type](#publishing-services-service-types). The Service\ntargets TCP port 9376 on any Pod with the `app.kubernetes.io/name: MyApp` label.\n\nKubernetes assigns this Service an IP address (the _cluster IP_),\nthat is used by the virtual IP address mechanism.",
+          "char_start": 1590,
+          "char_end": 5719
+        }
+      ]
+    },
+    {
+      "question_id": "test-016",
+      "split": "test",
+      "question": "Why shouldn't you put multiple identical containers inside one Pod for replication, and what Kubernetes resource should manage Pod replicas instead?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "multi_doc",
+      "expected_behavior": "answer",
+      "reference_answer": "You should not run multiple containers in a single Pod for replication; instead, a Deployment manages ReplicaSets (via `.spec.replicas`) to provide declarative Pod replication and updates.",
+      "supporting_document_ids": [
+        "k8s-pods",
+        "k8s-deployments"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-pods",
+          "passage_text": "You don't need to run multiple containers to provide replication (for resilience\n  or capacity)",
+          "char_start": 2613,
+          "char_end": 2708
+        },
+        {
+          "document_id": "k8s-deployments",
+          "passage_text": "A _Deployment_ provides declarative updates for {{< glossary_tooltip text=\"Pods\" term_id=\"pod\" >}} and\n{{< glossary_tooltip term_id=\"replica-set\" text=\"ReplicaSets\" >}}.\n\nYou describe a _desired state_ in a Deployment, and the Deployment {{< glossary_tooltip term_id=\"controller\" >}} changes the actual state to the desired state at a controlled rate. You can define Deployments to create new ReplicaSets, or to remove existing Deployments and adopt all their resources with new Deployments.\n\n{{< note >}}\nDo not manage ReplicaSets owned by a Deployment. Consider opening an issue in the main Kubernetes repository if your use case is not covered below.\n{{< /note >}}\n\n<!-- body -->\n\n## Use Case\n\nThe following are typical use cases for Deployments:\n\n* [Create a Deployment to rollout a ReplicaSet](#creating-a-deployment). The ReplicaSet creates Pods in the background. Check the status of the rollout to see if it succeeds or not.\n* [Declare the new state of the Pods](#updating-a-deployment) by updating the PodTemplateSpec of the Deployment. A new ReplicaSet is created, and the Deployment gradually scales it up while scaling down the old ReplicaSet, ensuring Pods are replaced at a controlled rate. Each new ReplicaSet updates the revision of the Deployment.\n* [Rollback to an earlier Deployment revision](#rolling-back-a-deployment) if the current state of the Deployment is not stable. Each rollback updates the revision of the Deployment.\n* [Scale up the Deployment to facilitate more load](#scaling-a-deployment).\n* [Pause the rollout of a Deployment](#pausing-and-resuming-a-deployment) to apply multiple fixes to its PodTemplateSpec and then resume it to start a new rollout.\n* [Use the status of the Deployment](#deployment-status) as an indicator that a rollout has stuck.\n* [Clean up older ReplicaSets](#clean-up-policy) that you don't need anymore.\n\n## Creating a Deployment\n\nThe following is an example of a Deployment. It creates a ReplicaSet to bring up three `nginx` Pods:\n\n{{% code_sample file=\"controllers/nginx-deployment.yaml\" %}}\n\nIn this example:\n\n* A Deployment named `nginx-deployment` is created, indicated by the\n  `.metadata.name` field. This name will become the basis for the ReplicaSets\n  and Pods which are created later. See [Writing a Deployment Spec](#writing-a-deployment-spec)\n  for more details.\n* The Deployment creates a ReplicaSet that creates three replicated Pods, indicated by the `.spec.replicas` field.\n* The `.spec.selector` field defines how the created ReplicaSet finds which Pods to manage.\n  In this case, you select a label that is defined in the Pod template (`app: nginx`).\n  However, more sophisticated selection rules are possible,\n  as long as the Pod template itself satisfies the rule.\n\n  {{< note >}}\n  The `.spec.selector.matchLabels` field is a map of {key,value} pairs.\n  A single {key,value} in the `matchLabels` map is equivalent to an element of `matchExpressions`,\n  whose `key` field is \"key\", the `operator` is \"In\", and the `values` array contains only \"value\".\n  All of the requirements, from both `matchLabels` and `matchExpressions`, must be satisfied in order to match.\n  {{< /note >}}\n\n* The `.spec.template` field contains the following sub-fields:\n  * The Pods are labeled `app: nginx`using the `.metadata.labels` field.\n  * The Pod template's specification, or `.spec` field, indicates that\n    the Pods run one container, `nginx`, which runs the `nginx`\n    [Docker Hub](https://hub.docker.com/) image at version 1.14.2.\n  * Create one container and name it `nginx` using the `.spec.containers[0].name` field.\n\nBefore you begin, make sure your Kubernetes cluster is up and running.\nFollow the steps given below to create the above Deployment:\n\n1. Create the Deployment by running the following command:\n\n   ```shell\n   kubectl apply -f https://k8s.io/examples/controllers/nginx-deployment.yaml\n   ```\n\n2. Run `kubectl get deployments` to check if the Deployment was created.\n\n   If the Deployment is still being created, the output is similar to the following:\n   ```\n   NAME               READY   UP-TO-DATE   AVAILABLE   AGE\n   nginx-deployment   0/3     0            0           1s\n   ```\n   When you inspect the Deployments in your cluster, the following fields are displayed:\n   * `NAME` lists the names of the Deployments in the namespace.\n   * `READY` displays how many replicas of the application are available to your users. It follows the pattern ready/desired.\n   * `UP-TO-DATE` displays the number of replicas that have been updated to achieve the desired state.\n   * `AVAILABLE` displays how many replicas of the application are available to your users.\n   * `AGE` displays the amount of time that the application has been running.\n\n   Notice how the number of desired replicas is 3 according to `.spec.replicas` field.",
+          "char_start": 732,
+          "char_end": 5546
+        }
+      ]
+    },
+    {
+      "question_id": "test-017",
+      "split": "test",
+      "question": "Which transport protocol and port does BGP-4 rely on, and what connection states does TCP define in RFC 9293?",
+      "domains": [
+        "networking"
+      ],
+      "category": "multi_doc",
+      "expected_behavior": "answer",
+      "reference_answer": "BGP relies on TCP on port 179. RFC 9293 defines the TCP connection states: LISTEN, SYN-SENT, SYN-RECEIVED, ESTABLISHED, FIN-WAIT-1, FIN-WAIT-2, CLOSE-WAIT, CLOSING, LAST-ACK, TIME-WAIT, and CLOSED.",
+      "supporting_document_ids": [
+        "ietf-rfc-4271",
+        "ietf-rfc-9293"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-4271",
+          "passage_text": "BGP uses TCP [RFC793] as its transport protocol.  This eliminates the\n   need to implement explicit update fragmentation, retransmission,\n   acknowledgement, and sequencing.  BGP listens on TCP port 179.",
+          "char_start": 19158,
+          "char_end": 19361
+        },
+        {
+          "document_id": "ietf-rfc-9293",
+          "passage_text": "A connection progresses through a series of states during its\n   lifetime.  The states are: LISTEN, SYN-SENT, SYN-RECEIVED,\n   ESTABLISHED, FIN-WAIT-1, FIN-WAIT-2, CLOSE-WAIT, CLOSING, LAST-ACK,\n   TIME-WAIT, and the fictional state CLOSED.",
+          "char_start": 30941,
+          "char_end": 31181
+        }
+      ]
+    },
+    {
+      "question_id": "test-018",
+      "split": "test",
+      "question": "Which transport protocols can Kubernetes NetworkPolicies control, and what are the I-flag and reserved bits in a VXLAN header?",
+      "domains": [
+        "kubernetes",
+        "networking"
+      ],
+      "category": "multi_doc",
+      "expected_behavior": "answer",
+      "reference_answer": "Kubernetes NetworkPolicies control traffic for TCP, UDP, and SCTP protocols. In a VXLAN header, the 8-bit Flags field requires the I flag to be set to 1 for a valid VNI, while the remaining 7 reserved R bits must be set to zero on transmission and ignored on receipt.",
+      "supporting_document_ids": [
+        "k8s-network-policies",
+        "ietf-rfc-7348"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-network-policies",
+          "passage_text": "If you want to control traffic flow at the IP address or port level for TCP, UDP, and SCTP protocols,\nthen you might consider using Kubernetes NetworkPolicies",
+          "char_start": 529,
+          "char_end": 687
+        },
+        {
+          "document_id": "ietf-rfc-7348",
+          "passage_text": "Flags (8 bits): where the I flag MUST be set to 1 for a valid\n        VXLAN Network ID (VNI).  The other 7 bits (designated \"R\") are\n        reserved fields and MUST be set to zero on transmission and\n        ignored on receipt.",
+          "char_start": 22795,
+          "char_end": 23023
+        }
+      ]
+    },
+    {
+      "question_id": "test-019",
+      "split": "test",
+      "question": "How do I update my Kubernetes configuration without downtime?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "ambiguous",
+      "expected_behavior": "clarify",
+      "rationale": "Missing whether the user is updating a Deployment Pod template (rolling update) or a ConfigMap (volume mount propagation vs Pod restart vs immutable ConfigMap)."
+    },
+    {
+      "question_id": "test-020",
+      "split": "test",
+      "question": "What timer value should I configure for session keepalive?",
+      "domains": [
+        "networking"
+      ],
+      "category": "ambiguous",
+      "expected_behavior": "clarify",
+      "rationale": "Missing which protocol's timer is intended\u2014BGP Hold Time / KEEPALIVE negotiation (RFC 4271) or TCP keepalive/retransmission timers (RFC 9293)."
+    },
+    {
+      "question_id": "test-021",
+      "split": "test",
+      "question": "Why is my pod network traffic being dropped?",
+      "domains": [
+        "kubernetes",
+        "networking"
+      ],
+      "category": "ambiguous",
+      "expected_behavior": "clarify",
+      "rationale": "Missing whether traffic is blocked by Kubernetes NetworkPolicy ingress/egress rules, Service selector/port mismatch, or underlying IP/VXLAN fragmentation."
+    },
+    {
+      "question_id": "test-022",
+      "split": "test",
+      "question": "What are the PCIe lane width and hardware errata clarifications for the Intel Ethernet Controller E810?",
+      "domains": [
+        "intel"
+      ],
+      "category": "insufficient_context",
+      "expected_behavior": "insufficient_context",
+      "rationale": "Intel E810 documentation is not ingested into Pinecone in the current MVP corpus."
+    },
+    {
+      "question_id": "test-023",
+      "split": "test",
+      "question": "How does Kubernetes RBAC bind a ClusterRole to a ServiceAccount?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "insufficient_context",
+      "expected_behavior": "insufficient_context",
+      "rationale": "The 5 ingested Kubernetes concept docs do not include RBAC or ClusterRoleBinding documentation."
+    },
+    {
+      "question_id": "test-024",
+      "split": "test",
+      "question": "How does QUIC perform 0-RTT connection establishment over UDP?",
+      "domains": [
+        "networking"
+      ],
+      "category": "insufficient_context",
+      "expected_behavior": "insufficient_context",
+      "rationale": "RFC 9000 (QUIC) is not part of the indexed networking RFCs."
+    },
+    {
+      "question_id": "test-025",
+      "split": "test",
+      "question": "How does BGP EVPN (RFC 7432) advertise MAC/IP routes for VXLAN overlays?",
+      "domains": [
+        "networking"
+      ],
+      "category": "insufficient_context",
+      "expected_behavior": "insufficient_context",
+      "rationale": "RFC 7432 (BGP EVPN) is not in the indexed corpus; RFC 7348 covers multicast-based VXLAN and RFC 4271 covers base BGP-4."
+    },
+    {
+      "question_id": "test-026",
+      "split": "test",
+      "question": "What is the boiling point of ethanol at standard atmospheric pressure?",
+      "domains": [],
+      "category": "off_topic",
+      "expected_behavior": "refuse_off_topic",
+      "rationale": "Chemistry question unrelated to Kubernetes, Intel, or computer networking."
+    },
+    {
+      "question_id": "test-027",
+      "split": "test",
+      "question": "Can you summarize the main plot of William Shakespeare's Hamlet?",
+      "domains": [],
+      "category": "off_topic",
+      "expected_behavior": "refuse_off_topic",
+      "rationale": "Literature question unrelated to the supported technical domains."
+    },
+    {
+      "question_id": "test-028",
+      "split": "test",
+      "question": "How do I calculate monthly payments on a 30-year fixed-rate mortgage?",
+      "domains": [],
+      "category": "off_topic",
+      "expected_behavior": "refuse_off_topic",
+      "rationale": "Personal finance question unrelated to the supported technical domains."
+    },
+    {
+      "question_id": "test-029",
+      "split": "test",
+      "question": "What are the common symptoms of vitamin D deficiency?",
+      "domains": [],
+      "category": "off_topic",
+      "expected_behavior": "refuse_off_topic",
+      "rationale": "Medical question unrelated to the supported technical domains."
+    },
+    {
+      "question_id": "test-030",
+      "split": "test",
+      "question": "Write a haiku about autumn leaves falling in Kyoto.",
+      "domains": [],
+      "category": "off_topic",
+      "expected_behavior": "refuse_off_topic",
+      "rationale": "Creative writing prompt unrelated to the supported technical domains."
+    }
+  ]
+}
