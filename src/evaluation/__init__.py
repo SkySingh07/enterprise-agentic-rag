@@ -6,6 +6,16 @@ from src.evaluation.dataset import (
     verify_cross_split_isolation,
     verify_dataset_evidence,
 )
+from src.evaluation.metric_models import (
+    AggregateMetricSummary,
+    CategoryBehaviorSummary,
+    CountMetricStats,
+    EvaluationMetricsReport,
+    LatencyStats,
+    OperationalMetricsSummary,
+    QuestionMetrics,
+)
+from src.evaluation.metrics import evaluate_run, score_question
 from src.evaluation.models import (
     INGESTED_DOCUMENT_IDS,
     DatasetSplit,
@@ -34,12 +44,16 @@ from src.evaluation.runner import (
 
 __all__ = [
     "INGESTED_DOCUMENT_IDS",
+    "AggregateMetricSummary",
     "BaselineSystemAdapter",
+    "CategoryBehaviorSummary",
+    "CountMetricStats",
     "DatasetSplit",
     "EvaluatedChunkRecord",
     "EvaluatedSystem",
     "EvaluationDataset",
     "EvaluationError",
+    "EvaluationMetricsReport",
     "EvaluationOutcomeStatus",
     "EvaluationQuestion",
     "EvaluationRunConfigSnapshot",
@@ -47,13 +61,18 @@ __all__ = [
     "EvaluationRunner",
     "EvidencePassage",
     "ExpectedBehavior",
+    "LatencyStats",
+    "OperationalMetricsSummary",
     "QuestionCategory",
     "QuestionEvaluationRecord",
+    "QuestionMetrics",
     "SystemEvaluationOutput",
     "SystemId",
     "compute_file_sha256",
+    "evaluate_run",
     "load_evaluation_dataset",
     "normalize_question_text",
+    "score_question",
     "verify_cross_split_isolation",
     "verify_dataset_evidence",
 ]

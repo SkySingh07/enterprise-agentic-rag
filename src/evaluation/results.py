@@ -49,6 +49,10 @@ class EvaluatedChunkRecord(BaseModel):
     source_version: str | None = None
     page_number: int | None = Field(default=None, ge=1)
     chunk_index: int = Field(ge=0)
+    segment_index: int | None = Field(default=None, ge=0)
+    char_start: int | None = Field(default=None, ge=0)
+    char_end: int | None = Field(default=None, ge=0)
+    content_hash_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     score: float
     text: str = Field(min_length=1)
     supplied_to_llm: bool
