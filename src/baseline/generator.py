@@ -219,4 +219,5 @@ class BaselineGenerator:
             latency_ms=gateway_resp.latency_ms,
             token_usage=gateway_resp.token_usage,
             omitted_context_chunks=context.omitted_chunks,
+            supplied_context_text=context.context_text,
         )

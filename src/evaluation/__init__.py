@@ -17,16 +17,40 @@ from src.evaluation.models import (
     QuestionCategory,
     normalize_question_text,
 )
+from src.evaluation.results import (
+    EvaluatedChunkRecord,
+    EvaluationOutcomeStatus,
+    EvaluationRunConfigSnapshot,
+    EvaluationRunResult,
+    QuestionEvaluationRecord,
+    SystemEvaluationOutput,
+    SystemId,
+)
+from src.evaluation.runner import (
+    BaselineSystemAdapter,
+    EvaluatedSystem,
+    EvaluationRunner,
+)
 
 __all__ = [
     "INGESTED_DOCUMENT_IDS",
+    "BaselineSystemAdapter",
     "DatasetSplit",
+    "EvaluatedChunkRecord",
+    "EvaluatedSystem",
     "EvaluationDataset",
     "EvaluationError",
+    "EvaluationOutcomeStatus",
     "EvaluationQuestion",
+    "EvaluationRunConfigSnapshot",
+    "EvaluationRunResult",
+    "EvaluationRunner",
     "EvidencePassage",
     "ExpectedBehavior",
     "QuestionCategory",
+    "QuestionEvaluationRecord",
+    "SystemEvaluationOutput",
+    "SystemId",
     "compute_file_sha256",
     "load_evaluation_dataset",
     "normalize_question_text",

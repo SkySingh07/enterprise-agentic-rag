@@ -141,4 +141,6 @@ class BaselineRAGService:
             provider=answer_result.provider,
             token_usage=answer_result.token_usage,
             llm_calls_used=self._gateway.calls_used,
+            retrieved_chunk_records=retrieval_result.chunks,
+            supplied_context_text=answer_result.supplied_context_text,
         )

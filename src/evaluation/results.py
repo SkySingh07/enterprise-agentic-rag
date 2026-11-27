@@ -1,0 +1,165 @@
+"""Frozen Pydantic models for Phase 4B evaluation runs and question records."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal
+
+from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field
+
+from src.baseline.models import CitationReference
+from src.evaluation.models import DatasetSplit
+from src.gateway.models import TokenUsage
+from src.ingestion.models import Domain
+
+SystemId = Literal[
+    "system_a_baseline",
+    "system_b_flashrank",
+    "system_c_agentic",
+]
+
+EvaluationOutcomeStatus = Literal[
+    "answered",
+    "insufficient_context",
+    "clarify",
+    "refuse_off_topic",
+    "retrieval_error",
+    "generation_error",
+    "rate_limit_error",
+    "timeout_error",
+    "unattempted",
+]
+
+
+class EvaluatedChunkRecord(BaseModel):
+    """Retrieved chunk provenance plus whether it was supplied to the LLM."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
+
+    vector_id: str = Field(min_length=1, max_length=512)
+    namespace: str = Field(min_length=1, max_length=64)
+    document_id: str = Field(min_length=3, max_length=64)
+    domain: Domain
+    title: str = Field(min_length=1, max_length=256)
+    source_url: AnyHttpUrl
+    source_version: str | None = None
+    page_number: int | None = Field(default=None, ge=1)
+    chunk_index: int = Field(ge=0)
+    score: float
+    text: str = Field(min_length=1)
+    supplied_to_llm: bool
+
+
+class SystemEvaluationOutput(BaseModel):
+    """System-agnostic output returned by an EvaluatedSystem adapter."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
+
+    status: Literal[
+        "answered",
+        "insufficient_context",
+        "clarify",
+        "refuse_off_topic",
+    ]
+    answer_text: str = Field(min_length=1)
+    retrieved_chunks: tuple[EvaluatedChunkRecord, ...] = ()
+    supplied_context_text: str = ""
+    supplied_citations: tuple[CitationReference, ...] = ()
+    used_citation_ids: tuple[str, ...] = ()
+    retrieval_latency_ms: float | None = Field(default=None, ge=0.0)
+    generation_latency_ms: float | None = Field(default=None, ge=0.0)
+    total_latency_ms: float | None = Field(default=None, ge=0.0)
+    provider: str | None = None
+    model: str | None = None
+    token_usage: TokenUsage | None = None
+    llm_calls_used: int | None = Field(default=None, ge=0)
+
+
+class QuestionEvaluationRecord(BaseModel):
+    """Per-question evaluation outcome preserving successes, failures, and skips."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
+
+    question_id: str = Field(min_length=1, max_length=64)
+    question: str = Field(min_length=1)
+    system_id: SystemId
+    split: DatasetSplit
+    status: EvaluationOutcomeStatus
+    answer_text: str | None = None
+    retrieved_chunks: tuple[EvaluatedChunkRecord, ...] = ()
+    supplied_context_text: str | None = None
+    supplied_citations: tuple[CitationReference, ...] = ()
+    used_citation_ids: tuple[str, ...] = ()
+    retrieval_latency_ms: float | None = Field(default=None, ge=0.0)
+    generation_latency_ms: float | None = Field(default=None, ge=0.0)
+    total_latency_ms: float | None = Field(default=None, ge=0.0)
+    provider: str | None = None
+    model: str | None = None
+    token_usage: TokenUsage | None = None
+    llm_calls_used: int | None = Field(default=None, ge=0)
+    failure_category: str | None = None
+    failure_diagnostic: str | None = None
+
+
+class EvaluationRunConfigSnapshot(BaseModel):
+    """Non-secret configuration snapshot recorded for run reproducibility."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
+
+    embedding_model_name: str
+    embedding_dimension: int
+    pinecone_index_name: str
+    namespaces: tuple[str, ...]
+    retrieval_per_namespace_top_k: int
+    retrieval_top_k: int
+    llm_gateway_backend: str
+    llm_provider: str
+    llm_model: str
+    llm_temperature: float
+    llm_max_output_tokens: int
+    max_context_chars: int
+    request_timeout_seconds: int
+    max_llm_calls_per_query: int
+    allow_live_api: bool
+
+
+class EvaluationRunResult(BaseModel):
+    """Complete Phase 4B evaluation run record."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
+
+    schema_version: Literal["1.0"] = "1.0"
+    system_id: SystemId
+    split: DatasetSplit
+    dataset_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    corpus_name: str
+    source_hashes_sha256: dict[str, str]
+    config_snapshot: EvaluationRunConfigSnapshot
+    started_at: datetime
+    completed_at: datetime
+    total_dataset_questions: int = Field(ge=1)
+    attempted_count: int = Field(ge=0)
+    completed_count: int = Field(ge=0)
+    failed_count: int = Field(ge=0)
+    unattempted_count: int = Field(ge=0)
+    records: tuple[QuestionEvaluationRecord, ...]

@@ -8,6 +8,7 @@ from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field
 
 from src.gateway.models import TokenUsage
 from src.ingestion.models import Domain
+from src.retrieval.models import RetrievedChunk
 
 BaselineAnswerStatus = Literal["answered", "insufficient_context"]
 
@@ -85,6 +86,7 @@ class BaselineAnswerResult(BaseModel):
     latency_ms: float = Field(ge=0.0)
     token_usage: TokenUsage = Field(default_factory=TokenUsage)
     omitted_context_chunks: int = Field(ge=0)
+    supplied_context_text: str = ""
 
 
 class BaselineRAGResult(BaseModel):
@@ -112,3 +114,5 @@ class BaselineRAGResult(BaseModel):
     provider: str = Field(min_length=1)
     token_usage: TokenUsage = Field(default_factory=TokenUsage)
     llm_calls_used: int = Field(ge=0)
+    retrieved_chunk_records: tuple[RetrievedChunk, ...] = ()
+    supplied_context_text: str = ""
