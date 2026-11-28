@@ -401,7 +401,7 @@ Dependencies are managed strictly through `uv` inside the project-local Python 3
 All three system configurations are evaluated under frozen conditions (identical document corpus, identical generator model, consistent top-k/context budgets, and response caching **disabled**):
 - **Condition A:** Baseline vector-search RAG (`system_a_baseline`, `BaselineRAGService`).
 - **Condition B:** Baseline RAG + FlashRank reranking (`system_b_flashrank`, `FlashRankRAGService` + `FlashRankReranker` using `ms-marco-MiniLM-L-12-v2` with `reranker_candidate_top_k=10` -> `retrieval_top_k=5`).
-- **Condition C:** FlashRank + LangGraph agentic retrieval.
+- **Condition C:** FlashRank + LangGraph agentic retrieval (`system_c_agentic`, `AgenticRAGService` in `src/agent/graph.py` with `analyze_question -> retrieve_and_rerank -> assess_context -> rewrite_query | generate_answer | terminate_safe`, shared 30s deadline, shared 8-call budget, max 2 retries / 3 total attempts, and `recursion_limit=20`).
 
 ### 8.2 Metric Suite & Dataset Hygiene
 - **Split Isolation:** The `dev_questions.json` split is used exclusively for prompt and threshold tuning; configurations are frozen prior to executing `test_questions.json`.

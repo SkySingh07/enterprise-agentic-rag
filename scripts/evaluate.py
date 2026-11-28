@@ -27,6 +27,7 @@ from src.evaluation.reporting import (  # noqa: E402
     write_evaluation_artifacts,
 )
 from src.evaluation.runner import (  # noqa: E402
+    AgenticSystemAdapter,
     BaselineSystemAdapter,
     EvaluatedSystem,
     EvaluationRunner,
@@ -262,6 +263,31 @@ def _build_warmed_flashrank_system(
     return FlashRankSystemAdapter(settings, service=service, allow_live_api=True)
 
 
+def _build_warmed_agentic_system(
+    settings: Settings,
+    *,
+    tokenizer: Any,
+    embedder: Any,
+    reranker: Any,
+) -> AgenticSystemAdapter:
+    from src.agent.graph import AgenticRAGService
+    from src.retrieval.retriever import PineconeRetriever
+
+    retriever = PineconeRetriever(
+        settings,
+        tokenizer=tokenizer,
+        embedder=embedder,
+        allow_live_api=True,
+    )
+    service = AgenticRAGService(
+        settings,
+        retriever=retriever,
+        reranker=reranker,
+        allow_live_api=True,
+    )
+    return AgenticSystemAdapter(settings, service=service, allow_live_api=True)
+
+
 def run_evaluate_cli(
     *,
     system: str = "baseline",
@@ -282,8 +308,8 @@ def run_evaluate_cli(
     semantic_evaluator_factory: Callable[[Settings], SemanticEvaluator] | None = None,
     warmup_fn: Callable[[Settings], tuple[Any, Any, str | None, float]] | None = None,
 ) -> int:
-    """Execute Phase 4E/5 offline dry-run or live baseline/flashrank evaluation."""
-    if system not in ("baseline", "flashrank"):
+    """Execute Phase 4E/5/6 offline dry-run or live evaluation."""
+    if system not in ("baseline", "flashrank", "agentic"):
         raise ValueError(f"Unsupported system: {system!r}")
     if split == "test":
         raise EvaluationError(
@@ -299,16 +325,19 @@ def run_evaluate_cli(
         if candidate_top_k is not None
         else base_settings.reranker_candidate_top_k
     )
+    uses_reranker = system in ("flashrank", "agentic")
     if system == "baseline" and candidate_top_k is not None:
-        raise ValueError("--candidate-top-k is only supported with --system flashrank")
+        raise ValueError(
+            "--candidate-top-k is only supported with --system flashrank or agentic"
+        )
     if eff_top_k <= 0 or eff_cand_k <= 0:
         raise ValueError("--top-k and --candidate-top-k must be positive")
-    if system == "flashrank" and eff_cand_k < eff_top_k:
+    if uses_reranker and eff_cand_k < eff_top_k:
         raise ValueError("--candidate-top-k must be >= --top-k")
 
     default_per_ns = (
         max(base_settings.retrieval_per_namespace_top_k, eff_cand_k)
-        if system == "flashrank"
+        if uses_reranker
         else base_settings.retrieval_per_namespace_top_k
     )
     eff_per_ns = (
@@ -316,7 +345,7 @@ def run_evaluate_cli(
     )
     if eff_per_ns <= 0:
         raise ValueError("--per-namespace-top-k must be positive")
-    min_per_ns = eff_cand_k if system == "flashrank" else eff_top_k
+    min_per_ns = eff_cand_k if uses_reranker else eff_top_k
     if eff_per_ns < min_per_ns:
         raise ValueError(
             f"--per-namespace-top-k must be >= {min_per_ns} for --system {system}"
@@ -345,7 +374,11 @@ def run_evaluate_cli(
         question_ids=question_ids,
     )
     selected_count = len(selected_dataset.questions)
-    est_gen_calls = selected_count
+    est_gen_calls = (
+        selected_count * effective_settings.max_llm_calls_per_query
+        if system == "agentic"
+        else selected_count
+    )
     est_sem_uncapped, est_sem_capped = _estimate_semantic_calls(
         question_count=selected_count,
         semantic_config=semantic_cfg,
@@ -374,7 +407,7 @@ def run_evaluate_cli(
         rerank_info = (
             f" reranker={effective_settings.reranker_model_name} "
             f"candidate_top_k={eff_cand_k}"
-            if system == "flashrank"
+            if uses_reranker
             else ""
         )
         print(
@@ -419,7 +452,7 @@ def run_evaluate_cli(
         tokenizer, embedder, embedding_revision, warmup_ms = _warm_up_local_models(
             effective_settings
         )
-        if system == "flashrank":
+        if uses_reranker:
             from src.retrieval.reranker import FlashRankReranker
 
             reranker = FlashRankReranker(effective_settings, allow_download=False)
@@ -440,6 +473,13 @@ def run_evaluate_cli(
         eval_system = system_factory(effective_settings)
     elif system == "flashrank":
         eval_system = _build_warmed_flashrank_system(
+            effective_settings,
+            tokenizer=tokenizer,
+            embedder=embedder,
+            reranker=reranker,
+        )
+    elif system == "agentic":
+        eval_system = _build_warmed_agentic_system(
             effective_settings,
             tokenizer=tokenizer,
             embedder=embedder,
@@ -552,8 +592,8 @@ def main() -> int:
     parser.add_argument(
         "--system",
         default="baseline",
-        choices=["baseline", "flashrank"],
-        help="Evaluated system ('baseline' = System A, 'flashrank' = System B).",
+        choices=["baseline", "flashrank", "agentic"],
+        help="Evaluated system ('baseline'=A, 'flashrank'=B, 'agentic'=C).",
     )
     parser.add_argument(
         "--split",
@@ -589,7 +629,7 @@ def main() -> int:
         "--candidate-top-k",
         type=int,
         default=None,
-        help="Candidate pool size before FlashRank reranking (--system flashrank).",
+        help="Candidate pool size before FlashRank reranking (flashrank/agentic).",
     )
     parser.add_argument(
         "--semantic",

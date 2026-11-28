@@ -7,6 +7,8 @@ from datetime import UTC, datetime
 from typing import Any, Protocol, runtime_checkable
 
 from config.settings import Settings
+from src.agent.graph import AgenticRAGService
+from src.agent.models import AgentExecutionError, AgenticRAGResult
 from src.baseline.models import BaselineError, BaselineRAGResult
 from src.baseline.naive_rag import BaselineRAGService
 from src.baseline.reranked_rag import FlashRankRAGService
@@ -230,6 +232,130 @@ class FlashRankSystemAdapter:
         )
 
 
+def _map_agentic_result(result: AgenticRAGResult) -> SystemEvaluationOutput:
+    supplied_ids = {c.vector_id for c in result.citations}
+    chunk_records = tuple(
+        EvaluatedChunkRecord(
+            vector_id=ch.vector_id,
+            namespace=ch.namespace,
+            document_id=ch.document_id,
+            domain=ch.domain,
+            title=ch.title,
+            source_url=ch.source_url,
+            source_version=ch.source_version,
+            page_number=ch.page_number,
+            chunk_index=ch.chunk_index,
+            segment_index=ch.segment_index,
+            char_start=ch.char_start,
+            char_end=ch.char_end,
+            content_hash_sha256=ch.content_hash_sha256,
+            score=ch.score,
+            rerank_score=ch.rerank_score,
+            text=ch.text,
+            supplied_to_llm=ch.vector_id in supplied_ids,
+        )
+        for ch in result.retrieved_chunk_records
+    )
+    return SystemEvaluationOutput(
+        status=result.status,
+        answer_text=result.answer_text,
+        retrieved_chunks=chunk_records,
+        supplied_context_text=result.supplied_context_text,
+        supplied_citations=result.citations,
+        used_citation_ids=result.used_citation_ids,
+        retrieval_latency_ms=result.retrieval_latency_ms,
+        rerank_latency_ms=result.rerank_latency_ms,
+        generation_latency_ms=result.generation_latency_ms,
+        total_latency_ms=result.total_latency_ms,
+        provider=result.provider,
+        model=result.model,
+        token_usage=result.token_usage,
+        llm_calls_used=result.llm_calls_used,
+        nodes_visited=result.nodes_visited,
+        query_rewrite_count=result.query_rewrite_count,
+        retrieval_attempt_count=result.retrieval_attempt_count,
+        assessment_outcomes=result.assessment_outcomes,
+        termination_reason=result.termination_reason,
+        stage_latencies_ms=dict(result.stage_latencies_ms),
+    )
+
+
+class AgenticSystemAdapter:
+    """System C adapter wrapping AgenticRAGService with ground-truth isolation."""
+
+    system_id: SystemId = "system_c_agentic"
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        service: AgenticRAGService | None = None,
+        allow_live_api: bool = False,
+        allow_reranker_download: bool = False,
+    ) -> None:
+        self._service = service or AgenticRAGService(
+            settings,
+            allow_live_api=allow_live_api,
+            allow_reranker_download=allow_reranker_download,
+        )
+
+    def evaluate_question(self, question: str) -> SystemEvaluationOutput:
+        """Pass only the raw question string to AgenticRAGService."""
+        result = self._service.ask(question)
+        return _map_agentic_result(result)
+
+    def consume_last_partial_telemetry(
+        self,
+    ) -> (
+        tuple[
+            tuple[EvaluatedChunkRecord, ...],
+            float | None,
+            float | None,
+            int | None,
+        ]
+        | None
+    ):
+        """Extract partial retrieval/rerank/call telemetry after a failed ask()."""
+        consume = getattr(self._service, "consume_last_partial_telemetry", None)
+        if not callable(consume):
+            return None
+        partial = consume()
+        if partial is None:
+            return None
+        chunks: tuple[EvaluatedChunkRecord, ...] = ()
+        retrieval_ms: float | None = None
+        if partial.retrieval_result is not None:
+            retrieval_ms = partial.retrieval_result.duration_ms
+            chunks = tuple(
+                EvaluatedChunkRecord(
+                    vector_id=ch.vector_id,
+                    namespace=ch.namespace,
+                    document_id=ch.document_id,
+                    domain=ch.domain,
+                    title=ch.title,
+                    source_url=ch.source_url,
+                    source_version=ch.source_version,
+                    page_number=ch.page_number,
+                    chunk_index=ch.chunk_index,
+                    segment_index=ch.segment_index,
+                    char_start=ch.char_start,
+                    char_end=ch.char_end,
+                    content_hash_sha256=ch.content_hash_sha256,
+                    score=ch.score,
+                    rerank_score=ch.rerank_score,
+                    text=ch.text,
+                    supplied_to_llm=False,
+                )
+                for ch in partial.retrieval_result.chunks
+            )
+        return (
+            chunks,
+            retrieval_ms,
+            partial.rerank_latency_ms,
+            partial.llm_calls_attempted,
+        )
+
+
 def _classify_exception(
     exc: Exception,
 ) -> tuple[EvaluationOutcomeStatus, str, str | None, bool]:
@@ -282,6 +408,8 @@ def _classify_exception(
         return ("retrieval_error", "reranker_failure", exc_name, False)
     if isinstance(exc, RetrievalError):
         return ("retrieval_error", "retrieval_failure", exc_name, False)
+    if isinstance(exc, AgentExecutionError):
+        return ("generation_error", "agent_execution_failure", exc_name, False)
     if isinstance(exc, (BaselineError, GatewayError)):
         return ("generation_error", "generation_failure", exc_name, False)
     return ("generation_error", "unexpected_error", exc_name, False)
@@ -293,7 +421,7 @@ def _build_config_snapshot(
     allow_live_api: bool,
     system_id: SystemId = "system_a_baseline",
 ) -> EvaluationRunConfigSnapshot:
-    is_flashrank = system_id == "system_b_flashrank"
+    uses_reranker = system_id in ("system_b_flashrank", "system_c_agentic")
     return EvaluationRunConfigSnapshot(
         embedding_model_name=settings.embedding_model_name,
         embedding_dimension=settings.embedding_dimension,
@@ -304,9 +432,9 @@ def _build_config_snapshot(
         ),
         retrieval_per_namespace_top_k=settings.retrieval_per_namespace_top_k,
         retrieval_top_k=settings.retrieval_top_k,
-        reranker_model_name=settings.reranker_model_name if is_flashrank else None,
+        reranker_model_name=settings.reranker_model_name if uses_reranker else None,
         reranker_candidate_top_k=(
-            settings.reranker_candidate_top_k if is_flashrank else None
+            settings.reranker_candidate_top_k if uses_reranker else None
         ),
         llm_gateway_backend=settings.llm_gateway_backend,
         llm_provider=settings.llm_provider,
@@ -412,6 +540,12 @@ class EvaluationRunner:
                         model=out.model,
                         token_usage=out.token_usage,
                         llm_calls_used=out.llm_calls_used,
+                        nodes_visited=out.nodes_visited,
+                        query_rewrite_count=out.query_rewrite_count,
+                        retrieval_attempt_count=out.retrieval_attempt_count,
+                        assessment_outcomes=out.assessment_outcomes,
+                        termination_reason=out.termination_reason,
+                        stage_latencies_ms=out.stage_latencies_ms,
                     )
                 )
             except Exception as exc:

@@ -184,6 +184,18 @@ Phase 5 adds `FlashRankReranker` (`src/retrieval/reranker.py`), `FlashRankRAGSer
 uv run --locked --extra ingest --extra eval python scripts/evaluate.py --system flashrank --split dev --candidate-top-k 10 --top-k 5 --per-namespace-top-k 10 --semantic
 ```
 
+## LangGraph Agentic RAG — System C (Phase 6)
+
+Phase 6 adds `AgenticRAGService` (`src/agent/graph.py`) and `AgenticSystemAdapter` (`system_c_agentic`) using `langgraph==1.2.24`:
+- **Graph flow:** `START -> analyze_question` (`in_domain`, `ambiguous -> clarify`, `off_topic -> refuse_off_topic`) `-> retrieve_and_rerank` (10 candidates -> FlashRank top-5, deduplicated across attempts) `-> assess_context` (combined relevance + sufficiency against `original_question`) `-> generate_answer` | `rewrite_query` | `terminate_safe` (`insufficient_context`).
+- **Execution limits:** Shared 30-second request deadline, shared 8 logical LLM call budget (never reset between nodes), max 2 additional retrieval attempts (3 total), and LangGraph `recursion_limit=20`.
+- **CLI usage:**
+```powershell
+# Offline dry-run for System C ask & evaluation
+uv run --locked --extra ingest python scripts/ask.py --system agentic --query "How does a Kubernetes NetworkPolicy restrict pod egress traffic?"
+uv run --locked --extra ingest --extra eval python scripts/evaluate.py --system agentic --split dev --candidate-top-k 10 --top-k 5 --per-namespace-top-k 10 --semantic
+```
+
 Artifacts are written atomically to `data/evaluation_runs/<run_id>/` (git-ignored by default):
 - `run_metadata.json`, `generation_results.json`, `deterministic_metrics.json`, `summary.md`, and `semantic_metrics.json` (only when `--semantic` is enabled).
 - **Data sensitivity:** Evaluation artifacts can contain questions, generated answers, reference answers, and retrieved document text; handle accordingly. No API keys, credentials, or complete environment variables are recorded.

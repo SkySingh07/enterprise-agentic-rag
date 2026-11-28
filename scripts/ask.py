@@ -12,7 +12,9 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from config.settings import Settings, get_settings  # noqa: E402
+from src.agent import AgentExecutionError, AgenticRAGService  # noqa: E402
 from src.baseline import BaselineError, BaselineRAGService  # noqa: E402
+from src.baseline.reranked_rag import FlashRankRAGService  # noqa: E402
 from src.gateway import GatewayError  # noqa: E402
 from src.retrieval import RetrievalError, embed_query  # noqa: E402
 
@@ -20,14 +22,18 @@ from src.retrieval import RetrievalError, embed_query  # noqa: E402
 def run_ask_cli(
     *,
     query: str,
+    system: str = "baseline",
     per_namespace_top_k: int | None = None,
+    candidate_top_k: int | None = None,
     top_k: int | None = None,
     live: bool = False,
     settings: Settings | None = None,
     service_cls: type[BaselineRAGService] = BaselineRAGService,
     embed_fn: object = None,
 ) -> int:
-    """Run offline dry-run or live end-to-end Baseline RAG question answering."""
+    """Run offline dry-run or live end-to-end RAG (baseline/flashrank/agentic)."""
+    if system not in ("baseline", "flashrank", "agentic"):
+        raise ValueError(f"Unsupported system: {system!r}")
     effective_settings = settings or get_settings()
     effective_per_ns = (
         per_namespace_top_k
@@ -35,17 +41,30 @@ def run_ask_cli(
         else effective_settings.retrieval_per_namespace_top_k
     )
     effective_top_k = top_k if top_k is not None else effective_settings.retrieval_top_k
-    if effective_per_ns <= 0 or effective_top_k <= 0:
-        raise ValueError("top_k and per_namespace_top_k must be positive")
-    if effective_per_ns < effective_top_k:
+    effective_cand_k = (
+        candidate_top_k
+        if candidate_top_k is not None
+        else effective_settings.reranker_candidate_top_k
+    )
+    if effective_per_ns <= 0 or effective_top_k <= 0 or effective_cand_k <= 0:
+        raise ValueError("top_k, candidate_top_k, and per_namespace_top_k must be > 0")
+    if system == "baseline" and effective_per_ns < effective_top_k:
         raise ValueError("per_namespace_top_k must be >= top_k")
+    if system in ("flashrank", "agentic"):
+        if effective_cand_k < effective_top_k:
+            raise ValueError("candidate_top_k must be >= top_k")
+        if per_namespace_top_k is None:
+            effective_per_ns = max(effective_per_ns, effective_cand_k)
+        elif effective_per_ns < effective_cand_k:
+            raise ValueError("per_namespace_top_k must be >= candidate_top_k")
 
     if not live:
         embed_callable = embed_fn or embed_query
         vec = embed_callable(query, settings=effective_settings)
         norm = math.hypot(*vec)
         print(
-            f"[DRY-RUN] backend={effective_settings.llm_gateway_backend} "
+            f"[DRY-RUN] system={system} "
+            f"backend={effective_settings.llm_gateway_backend} "
             f"provider={effective_settings.llm_provider} "
             f"model={effective_settings.llm_model} "
             f"index={effective_settings.pinecone_index_name} "
@@ -55,12 +74,29 @@ def run_ask_cli(
         )
         return 0
 
-    service = service_cls(effective_settings, allow_live_api=True)
-    result = service.ask(
-        query,
-        per_namespace_top_k=effective_per_ns,
-        top_k=effective_top_k,
-    )
+    if system == "baseline":
+        service = service_cls(effective_settings, allow_live_api=True)
+        result = service.ask(
+            query,
+            per_namespace_top_k=effective_per_ns,
+            top_k=effective_top_k,
+        )
+    elif system == "flashrank":
+        fr_service = FlashRankRAGService(effective_settings, allow_live_api=True)
+        result = fr_service.ask(
+            query,
+            per_namespace_top_k=effective_per_ns,
+            candidate_top_k=effective_cand_k,
+            top_k=effective_top_k,
+        )
+    else:
+        ag_service = AgenticRAGService(effective_settings, allow_live_api=True)
+        result = ag_service.ask(
+            query,
+            per_namespace_top_k=effective_per_ns,
+            candidate_top_k=effective_cand_k,
+            top_k=effective_top_k,
+        )
 
     print(f"Status: {result.status}")
     print(f"Answer:\n{result.answer_text}\n")
@@ -99,10 +135,22 @@ def main() -> int:
         help="User question to answer.",
     )
     parser.add_argument(
+        "--system",
+        default="baseline",
+        choices=["baseline", "flashrank", "agentic"],
+        help="RAG system ('baseline', 'flashrank', or 'agentic').",
+    )
+    parser.add_argument(
         "--per-namespace-top-k",
         type=int,
         default=None,
         help="Candidates fetched per namespace (must be >= --top-k).",
+    )
+    parser.add_argument(
+        "--candidate-top-k",
+        type=int,
+        default=None,
+        help="Candidate pool size for flashrank/agentic systems.",
     )
     parser.add_argument(
         "--top-k",
@@ -120,11 +168,19 @@ def main() -> int:
     try:
         return run_ask_cli(
             query=args.query,
+            system=args.system,
             per_namespace_top_k=args.per_namespace_top_k,
+            candidate_top_k=args.candidate_top_k,
             top_k=args.top_k,
             live=args.live,
         )
-    except (ValueError, RetrievalError, BaselineError, GatewayError) as exc:
+    except (
+        ValueError,
+        RetrievalError,
+        BaselineError,
+        AgentExecutionError,
+        GatewayError,
+    ) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         fmt = getattr(exc, "format_diagnostic", None)
         if callable(fmt):

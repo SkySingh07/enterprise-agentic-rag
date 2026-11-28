@@ -53,6 +53,7 @@ from src.evaluation.results import (
     SystemId,
 )
 from src.evaluation.runner import (
+    AgenticSystemAdapter,
     BaselineSystemAdapter,
     EvaluatedSystem,
     EvaluationRunner,
@@ -73,6 +74,7 @@ from src.evaluation.semantic_models import (
 
 __all__ = [
     "INGESTED_DOCUMENT_IDS",
+    "AgenticSystemAdapter",
     "AggregateMetricSummary",
     "BaselineSystemAdapter",
     "BudgetedEvalGateway",

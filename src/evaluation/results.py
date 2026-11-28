@@ -87,6 +87,12 @@ class SystemEvaluationOutput(BaseModel):
     model: str | None = None
     token_usage: TokenUsage | None = None
     llm_calls_used: int | None = Field(default=None, ge=0)
+    nodes_visited: tuple[str, ...] = ()
+    query_rewrite_count: int | None = Field(default=None, ge=0)
+    retrieval_attempt_count: int | None = Field(default=None, ge=0)
+    assessment_outcomes: tuple[str, ...] = ()
+    termination_reason: str | None = None
+    stage_latencies_ms: dict[str, float] | None = None
 
 
 class QuestionEvaluationRecord(BaseModel):
@@ -116,6 +122,12 @@ class QuestionEvaluationRecord(BaseModel):
     model: str | None = None
     token_usage: TokenUsage | None = None
     llm_calls_used: int | None = Field(default=None, ge=0)
+    nodes_visited: tuple[str, ...] = ()
+    query_rewrite_count: int | None = Field(default=None, ge=0)
+    retrieval_attempt_count: int | None = Field(default=None, ge=0)
+    assessment_outcomes: tuple[str, ...] = ()
+    termination_reason: str | None = None
+    stage_latencies_ms: dict[str, float] | None = None
     failure_category: str | None = None
     failure_diagnostic: str | None = None
 

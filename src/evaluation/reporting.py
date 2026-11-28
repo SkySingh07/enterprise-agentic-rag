@@ -530,6 +530,36 @@ def render_markdown_summary(
         ]
     )
 
+    if metadata.system_id == "system_c_agentic":
+        attempts = [
+            r.retrieval_attempt_count
+            for r in run_result.records
+            if r.retrieval_attempt_count is not None
+        ]
+        rewrites = [
+            r.query_rewrite_count
+            for r in run_result.records
+            if r.query_rewrite_count is not None
+        ]
+        term_counts: dict[str, int] = {}
+        for r in run_result.records:
+            if r.termination_reason:
+                term_counts[r.termination_reason] = (
+                    term_counts.get(r.termination_reason, 0) + 1
+                )
+        mean_att = f"{(sum(attempts) / len(attempts)):.2f}" if attempts else "N/A"
+        tot_rewrites = str(sum(rewrites)) if rewrites else "N/A"
+        lines.extend(
+            [
+                "",
+                "### Agentic Workflow Telemetry (System C)",
+                "",
+                f"- **Mean Retrieval Attempts:** {mean_att}",
+                f"- **Total Query Rewrites:** {tot_rewrites}",
+                f"- **Termination Reasons:** {term_counts or 'N/A'}",
+            ]
+        )
+
     if op.failure_category_breakdown:
         lines.append("### Failure Category Breakdown")
         lines.append("")
