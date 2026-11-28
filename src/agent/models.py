@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from src.baseline.models import CitationReference
 from src.gateway.models import TokenUsage
+from src.guardrails.models import GuardrailDecision
 from src.retrieval.models import RetrievedChunk
 
 QuestionIntent = Literal["in_domain", "ambiguous", "off_topic"]
@@ -78,6 +79,7 @@ class AgentGraphState(TypedDict):
     omitted_context_chunks: int
     nodes_visited: tuple[str, ...]
     assessment_outcomes: tuple[str, ...]
+    guardrail_decisions: tuple[GuardrailDecision, ...]
     termination_reason: str | None
     retrieval_latency_ms: float
     rerank_latency_ms: float
@@ -122,5 +124,6 @@ class AgenticRAGResult(BaseModel):
     query_rewrite_count: int = Field(default=0, ge=0)
     retrieval_attempt_count: int = Field(default=0, ge=0)
     assessment_outcomes: tuple[str, ...] = ()
+    guardrail_decisions: tuple[GuardrailDecision, ...] = ()
     termination_reason: str = Field(min_length=1)
     stage_latencies_ms: dict[str, float] = Field(default_factory=dict)

@@ -1,0 +1,5 @@
+define flow check input safety
+  $input_result = execute check_input_safety(user_message=$user_message)
+  if not $input_result["allowed"]
+    bot refuse unsafe request
+    stop

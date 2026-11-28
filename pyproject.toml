@@ -8,6 +8,7 @@ dependencies = [
     "flashrank>=0.2.10",
     "httpx>=0.28.1",
     "langgraph>=1.2.24",
+    "logfire>=6.0.1",
     "pinecone>=10.3.0",
     "portkey-ai>=2.3.4",
     "pydantic>=2.14.4",
@@ -23,6 +24,9 @@ ingest = [
 ]
 eval = [
     "ragas>=0.4.4",
+]
+guardrails = [
+    "nemoguardrails>=0.25.0",
 ]
 
 [tool.pytest.ini_options]

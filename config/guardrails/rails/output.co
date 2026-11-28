@@ -1,0 +1,5 @@
+define flow check output safety
+  $output_result = execute check_output_safety(bot_message=$bot_message)
+  if not $output_result["allowed"]
+    bot refuse unsafe output
+    stop

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+import uuid
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -31,9 +32,11 @@ from src.gateway.client import (
     build_gateway_client,
 )
 from src.gateway.models import GatewayResponse, GatewayTimeoutError, TokenUsage
+from src.guardrails.service import GuardrailsService
 from src.ingestion.embedder import SentenceTransformerEmbedder
 from src.ingestion.tokenizer import HuggingFaceFastTokenizer
 from src.logging import get_logger
+from src.observability import ObservabilityManager
 from src.retrieval.models import RetrievalResult, RetrievedChunk
 from src.retrieval.reranker import FlashRankReranker
 from src.retrieval.retriever import PineconeRetriever
@@ -83,6 +86,8 @@ class AgenticRAGService:
         reranker: FlashRankReranker | None = None,
         gateway_client: DirectGeminiGatewayClient | PortkeyGatewayClient | None = None,
         generator: BaselineGenerator | None = None,
+        guardrails: GuardrailsService | None = None,
+        observability: ObservabilityManager | None = None,
         allow_live_api: bool = False,
         allow_reranker_download: bool = False,
         clock: Callable[[], float] = time.monotonic,
@@ -125,6 +130,10 @@ class AgenticRAGService:
             allow_live_api=allow_live_api,
             clock=clock,
         )
+        self._guardrails = guardrails or GuardrailsService(settings)
+        self._observability = observability or ObservabilityManager(
+            settings, clock=clock
+        )
         self._last_partial_telemetry: BaselinePartialTelemetry | None = None
         self._active_retrieval_result: RetrievalResult | None = None
         self._active_rerank_ms: float | None = None
@@ -158,9 +167,25 @@ class AgenticRAGService:
         visited = state["nodes_visited"] + ("analyze_question",)
         if self._clock() > state["deadline"]:
             raise GatewayTimeoutError("Request deadline exceeded in analyze_question")
+
+        in_decision = self._guardrails.check_input(state["original_question"])
+        decisions = state["guardrail_decisions"] + (in_decision,)
+        if not in_decision.allowed:
+            return {
+                "nodes_visited": visited,
+                "guardrail_decisions": decisions,
+                "question_classification": "off_topic",
+                "answer_status": "refuse_off_topic",
+                "clarification_or_refusal_text": (
+                    "Request blocked by input security guardrail."
+                ),
+                "termination_reason": "guardrail_input_blocked",
+            }
+
         if self._gateway.calls_used >= state["max_logical_llm_calls"]:
             return {
                 "nodes_visited": visited,
+                "guardrail_decisions": decisions,
                 "answer_status": "insufficient_context",
                 "termination_reason": "budget_exhausted_before_analysis",
             }
@@ -177,6 +202,7 @@ class AgenticRAGService:
         )
         updates: dict[str, Any] = {
             "nodes_visited": visited,
+            "guardrail_decisions": decisions,
             "question_classification": parsed.intent,
             "logical_llm_calls_used": self._gateway.calls_used,
             "token_usage": _add_tokens(state["token_usage"], resp.token_usage),
@@ -227,16 +253,17 @@ class AgenticRAGService:
             top_k=self._active_top_k,
             deadline=state["deadline"],
         )
+        safe_chunks, ret_decision = self._guardrails.check_retrieval(rerank_out.chunks)
 
         total_ret_ms = round(
             state["retrieval_latency_ms"] + retrieval_res.duration_ms, 2
         )
         total_rerank_ms = round(state["rerank_latency_ms"] + rerank_out.duration_ms, 2)
         self._active_rerank_ms = total_rerank_ms
-        if rerank_out.chunks:
+        if safe_chunks:
             self._active_retrieval_result = retrieval_res.model_copy(
                 update={
-                    "chunks": rerank_out.chunks,
+                    "chunks": safe_chunks,
                     "top_k": self._active_top_k,
                     "duration_ms": total_ret_ms,
                 }
@@ -249,10 +276,11 @@ class AgenticRAGService:
         )
         return {
             "nodes_visited": visited,
+            "guardrail_decisions": state["guardrail_decisions"] + (ret_decision,),
             "retrieval_attempt_count": attempt,
             "retrieved_candidates": retrieval_res.chunks,
             "accumulated_candidates": merged,
-            "reranked_chunks": rerank_out.chunks,
+            "reranked_chunks": safe_chunks,
             "retrieval_latency_ms": total_ret_ms,
             "rerank_latency_ms": total_rerank_ms,
             "namespaces_queried": retrieval_res.namespaces_queried,
@@ -389,11 +417,33 @@ class AgenticRAGService:
             gen_retrieval,
             deadline=state["deadline"],
         )
+        out_decision = self._guardrails.check_output(answer_res.answer_text)
+        decisions = state["guardrail_decisions"] + (out_decision,)
         lat = dict(state["stage_latencies_ms"])
         lat["generate_answer"] = round(
             lat.get("generate_answer", 0.0) + max(0.0, self._clock() - t0) * 1000.0,
             2,
         )
+        if not out_decision.allowed:
+            return {
+                "nodes_visited": visited,
+                "guardrail_decisions": decisions,
+                "answer_status": "insufficient_context",
+                "answer_text": "Response blocked by output security guardrail.",
+                "citations": (),
+                "used_citation_ids": (),
+                "supplied_context_text": "",
+                "omitted_context_chunks": answer_res.omitted_context_chunks,
+                "generation_latency_ms": answer_res.latency_ms,
+                "logical_llm_calls_used": self._gateway.calls_used,
+                "token_usage": _add_tokens(
+                    state["token_usage"], answer_res.token_usage
+                ),
+                "model": answer_res.model,
+                "provider": answer_res.provider,
+                "termination_reason": "guardrail_output_blocked",
+                "stage_latencies_ms": lat,
+            }
         term_reason = (
             "answered"
             if answer_res.status == "answered"
@@ -401,6 +451,7 @@ class AgenticRAGService:
         )
         return {
             "nodes_visited": visited,
+            "guardrail_decisions": decisions,
             "answer_status": answer_res.status,
             "answer_text": answer_res.answer_text,
             "citations": answer_res.citations,
@@ -572,6 +623,7 @@ class AgenticRAGService:
             "omitted_context_chunks": 0,
             "nodes_visited": (),
             "assessment_outcomes": (),
+            "guardrail_decisions": (),
             "termination_reason": None,
             "retrieval_latency_ms": 0.0,
             "rerank_latency_ms": 0.0,
@@ -584,11 +636,19 @@ class AgenticRAGService:
             "token_usage": TokenUsage(),
         }
 
+        request_id = uuid.uuid4().hex[:12]
         try:
-            final_state: AgentGraphState = self._graph.invoke(
-                initial_state,
-                config={"recursion_limit": _LANGGRAPH_RECURSION_LIMIT},
-            )
+            with self._observability.trace_stage(
+                "agentic_rag",
+                request_id=request_id,
+                system="system_c_agentic",
+            ) as span_state:
+                final_state: AgentGraphState = self._graph.invoke(
+                    initial_state,
+                    config={"recursion_limit": _LANGGRAPH_RECURSION_LIMIT},
+                )
+                span_state["status"] = final_state.get("answer_status") or "unknown"
+                span_state["llm_calls_used"] = self._gateway.calls_used
         finally:
             self._last_partial_telemetry = BaselinePartialTelemetry(
                 retrieval_result=self._active_retrieval_result,
@@ -637,6 +697,7 @@ class AgenticRAGService:
             query_rewrite_count=final_state["query_rewrite_count"],
             retrieval_attempt_count=final_state["retrieval_attempt_count"],
             assessment_outcomes=final_state["assessment_outcomes"],
+            guardrail_decisions=final_state["guardrail_decisions"],
             termination_reason=term_reason,
             stage_latencies_ms=final_state["stage_latencies_ms"],
         )

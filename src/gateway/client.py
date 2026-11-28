@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import time
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -55,6 +57,9 @@ class PortkeyGatewayClient:
         max_calls: int | None = None,
         client: Any | None = None,
         clock: Callable[[], float] = time.monotonic,
+        sleep_fn: Callable[[float], None] = time.sleep,
+        prompt_version: str = "v1",
+        corpus_version: str = "v1",
     ) -> None:
         self._settings = settings
         self._allow_live_api = allow_live_api
@@ -64,13 +69,35 @@ class PortkeyGatewayClient:
         if isinstance(self._max_calls, bool) or self._max_calls < 1:
             raise ValueError("max_calls must be a positive integer")
         self._calls_used = 0
+        self._physical_attempts = 0
+        self._retry_count = 0
+        self._cache_hits = 0
+        self._exact_cache: dict[str, GatewayResponse] = {}
         self._client = client
         self._clock = clock
+        self._sleep = sleep_fn
+        self._prompt_version = prompt_version
+        self._corpus_version = corpus_version
 
     @property
     def calls_used(self) -> int:
         """Number of logical LLM calls consumed (including failed attempts)."""
         return self._calls_used
+
+    @property
+    def physical_attempts(self) -> int:
+        """Total physical API attempts including retries and fallback."""
+        return self._physical_attempts
+
+    @property
+    def retry_count(self) -> int:
+        """Number of transient retries executed."""
+        return self._retry_count
+
+    @property
+    def cache_hits(self) -> int:
+        """Number of exact-match cache hits."""
+        return self._cache_hits
 
     @property
     def remaining_calls(self) -> int:
@@ -80,6 +107,8 @@ class PortkeyGatewayClient:
     def reset_budget(self) -> None:
         """Reset per-question logical call budget without dropping client state."""
         self._calls_used = 0
+        self._physical_attempts = 0
+        self._retry_count = 0
 
     def _validate_provider_policy(self) -> str:
         provider = self._settings.llm_provider.strip().lower()
@@ -101,11 +130,6 @@ class PortkeyGatewayClient:
 
         pk_secret = self._settings.portkey_api_key
         portkey_key = pk_secret.get_secret_value().strip() if pk_secret else ""
-        if not portkey_key:
-            raise GatewayAuthError(
-                "PORTKEY_API_KEY is required for live Portkey gateway calls"
-            )
-
         vk_secret = self._settings.portkey_virtual_key
         virtual_key = vk_secret.get_secret_value().strip() if vk_secret else ""
         gemini_secret = self._settings.gemini_api_key
@@ -115,9 +139,14 @@ class PortkeyGatewayClient:
 
         request_timeout_ms = max(1, int(remaining_seconds * 1000))
         kwargs: dict[str, Any] = {
-            "api_key": portkey_key,
             "request_timeout": request_timeout_ms,
         }
+        if portkey_key:
+            kwargs["api_key"] = portkey_key
+        else:
+            # Self-hosted open-source Portkey gateway does not require Cloud key.
+            kwargs["base_url"] = self._settings.portkey_base_url
+            kwargs["api_key"] = "self-hosted"
 
         if virtual_key:
             if self._settings.dev_max_daily_usd == 0.0:
@@ -159,15 +188,140 @@ class PortkeyGatewayClient:
         except Exception:
             raise GatewayError("Failed to initialize Portkey gateway client") from None
 
+    def _cache_key(self, model: str, messages: Sequence[dict[str, str]]) -> str:
+        payload = {
+            "provider": self._settings.llm_provider,
+            "model": model,
+            "prompt_version": self._prompt_version,
+            "corpus_version": self._corpus_version,
+            "messages": [dict(m) for m in messages],
+        }
+        raw = json.dumps(payload, sort_keys=True, ensure_ascii=True).encode("utf-8")
+        return hashlib.sha256(raw).hexdigest()
+
+    @staticmethod
+    def _extract_retry_after(exc: Exception) -> float | None:
+        resp = getattr(exc, "response", None)
+        headers = getattr(resp, "headers", None)
+        if headers is None:
+            return None
+        raw = headers.get("Retry-After") or headers.get("retry-after")
+        if raw is None:
+            return None
+        try:
+            val = float(raw)
+            return val if val >= 0.0 else None
+        except (TypeError, ValueError):
+            return None
+
+    def _invoke_once(
+        self,
+        *,
+        client: Any,
+        model: str,
+        messages: Sequence[dict[str, str]],
+        effective_deadline: float,
+    ) -> GatewayResponse:
+        remaining = effective_deadline - self._clock()
+        if remaining <= 0.0:
+            raise GatewayTimeoutError(
+                "Request deadline exceeded before LLM gateway submission"
+            )
+        self._physical_attempts += 1
+        call_start = self._clock()
+        try:
+            raw_resp = client.chat.completions.create(
+                model=model,
+                messages=list(messages),
+                temperature=self._settings.llm_temperature,
+                max_tokens=self._settings.llm_max_output_tokens,
+                timeout=remaining,
+            )
+        except Exception as exc:
+            exc_name = type(exc).__name__
+            status = getattr(exc, "status_code", getattr(exc, "status", None))
+            if status in (401, 403) or exc_name in {
+                "AuthenticationError",
+                "PermissionDeniedError",
+            }:
+                raise GatewayAuthError(
+                    "LLM gateway rejected authentication credentials",
+                    http_status=status if isinstance(status, int) else None,
+                    failure_stage="gateway_auth",
+                ) from None
+            if status == 429 or exc_name == "RateLimitError":
+                err = GatewayRateLimitError(
+                    "LLM gateway rate limit exceeded (HTTP 429)",
+                    http_status=429,
+                    failure_stage="rate_limit",
+                )
+                err._retry_after = self._extract_retry_after(exc)  # type: ignore[attr-defined]
+                raise err from None
+            if isinstance(exc, TimeoutError) or "Timeout" in exc_name:
+                raise GatewayTimeoutError(
+                    "LLM gateway request timed out",
+                    failure_stage="deadline",
+                ) from None
+            valid_status = status if isinstance(status, int) else None
+            raise GatewayError(
+                f"LLM gateway request failed ({exc_name})",
+                http_status=valid_status,
+                failure_stage="gateway_http" if valid_status else "gateway_transport",
+            ) from None
+
+        end_time = self._clock()
+        if end_time > effective_deadline:
+            raise GatewayTimeoutError(
+                "LLM gateway response arrived after shared request deadline",
+                failure_stage="deadline",
+            )
+
+        choices = getattr(raw_resp, "choices", None)
+        if not choices or not isinstance(choices, Sequence):
+            raise GatewayError("LLM gateway returned empty or malformed choices")
+        message = getattr(choices[0], "message", None)
+        content = getattr(message, "content", None)
+        if not isinstance(content, str) or not content.strip():
+            raise GatewayError("LLM gateway returned empty completion content")
+
+        model_name = getattr(raw_resp, "model", None)
+        resolved_model = (
+            model_name.strip()
+            if isinstance(model_name, str) and model_name.strip()
+            else model
+        )
+        token_usage = _extract_token_usage(getattr(raw_resp, "usage", None))
+        latency_ms = round(max(0.0, end_time - call_start) * 1000.0, 2)
+        return GatewayResponse(
+            content=content.strip(),
+            model=resolved_model,
+            provider=self._settings.llm_provider,
+            latency_ms=latency_ms,
+            token_usage=token_usage,
+            physical_attempts=self._physical_attempts,
+            retry_count=self._retry_count,
+        )
+
     def create_chat_completion(
         self,
         *,
         messages: Sequence[dict[str, str]],
         deadline: float | None = None,
+        use_cache: bool | None = None,
     ) -> GatewayResponse:
-        """Execute a single budget- and deadline-bounded chat completion."""
+        """Execute a budget- and deadline-bounded chat completion with retries."""
         if not messages:
             raise GatewayError("messages must not be empty")
+
+        cache_allowed = (
+            use_cache if use_cache is not None else self._settings.portkey_cache_enabled
+        )
+        if cache_allowed:
+            ckey = self._cache_key(self._settings.llm_model, messages)
+            cached = self._exact_cache.get(ckey)
+            if cached is not None:
+                self._cache_hits += 1
+                return cached.model_copy(update={"cache_hit": True, "latency_ms": 0.0})
 
         if self._calls_used >= self._max_calls:
             raise GatewayBudgetError(
@@ -188,76 +342,81 @@ class PortkeyGatewayClient:
 
         client = self._build_portkey_client(remaining_seconds=remaining)
 
-        # Consume logical call budget before submission, including failed calls.
+        # Consume logical call budget once per logical invocation.
         self._calls_used += 1
-        call_start = self._clock()
-        try:
-            raw_resp = client.chat.completions.create(
-                model=self._settings.llm_model,
-                messages=list(messages),
-                temperature=self._settings.llm_temperature,
-                max_tokens=self._settings.llm_max_output_tokens,
-                timeout=remaining,
-            )
-        except Exception as exc:
-            exc_name = type(exc).__name__
-            status = getattr(exc, "status_code", getattr(exc, "status", None))
-            if status in (401, 403) or exc_name in {
-                "AuthenticationError",
-                "PermissionDeniedError",
-            }:
-                raise GatewayAuthError(
-                    "LLM gateway rejected authentication credentials"
-                ) from None
-            if status == 429 or exc_name == "RateLimitError":
-                raise GatewayRateLimitError(
-                    "LLM gateway rate limit exceeded (HTTP 429)"
-                ) from None
-            if isinstance(exc, TimeoutError) or "Timeout" in exc_name:
-                raise GatewayTimeoutError("LLM gateway request timed out") from None
-            raise GatewayError(f"LLM gateway request failed ({exc_name})") from None
+        max_retries = self._settings.portkey_max_retries
+        last_exc: Exception | None = None
+        resp: GatewayResponse | None = None
 
-        end_time = self._clock()
-        if end_time > effective_deadline:
-            raise GatewayTimeoutError(
-                "LLM gateway response arrived after shared request deadline"
-            )
+        for attempt in range(max_retries + 1):
+            try:
+                resp = self._invoke_once(
+                    client=client,
+                    model=self._settings.llm_model,
+                    messages=messages,
+                    effective_deadline=effective_deadline,
+                )
+                break
+            except GatewayAuthError:
+                raise
+            except GatewayError as exc:
+                last_exc = exc
+                is_transient = isinstance(
+                    exc, (GatewayRateLimitError, GatewayTimeoutError)
+                ) or (exc.http_status in (429, 502, 503, 504))
+                if not is_transient or attempt >= max_retries:
+                    break
+                retry_after = getattr(exc, "_retry_after", None)
+                backoff = self._settings.portkey_retry_base_delay_seconds * (2**attempt)
+                delay = max(retry_after or 0.0, backoff)
+                rem_after = effective_deadline - self._clock()
+                if delay <= 0.0:
+                    delay = 0.0
+                if rem_after <= delay or rem_after <= 0.0:
+                    raise GatewayTimeoutError(
+                        "Retry delay would exceed shared request deadline",
+                        failure_stage="deadline",
+                    ) from None
+                self._retry_count += 1
+                if delay > 0.0:
+                    self._sleep(delay)
 
-        choices = getattr(raw_resp, "choices", None)
-        if not choices or not isinstance(choices, Sequence):
-            raise GatewayError("LLM gateway returned empty or malformed choices")
-        message = getattr(choices[0], "message", None)
-        content = getattr(message, "content", None)
-        if not isinstance(content, str) or not content.strip():
-            raise GatewayError("LLM gateway returned empty completion content")
+        if resp is None and self._settings.portkey_fallback_model:
+            fallback_model = self._settings.portkey_fallback_model.strip()
+            if (
+                fallback_model
+                and fallback_model != self._settings.llm_model
+                and (effective_deadline - self._clock()) > 0.0
+            ):
+                self._validate_provider_policy()
+                resp = self._invoke_once(
+                    client=client,
+                    model=fallback_model,
+                    messages=messages,
+                    effective_deadline=effective_deadline,
+                )
 
-        model_name = getattr(raw_resp, "model", None)
-        resolved_model = (
-            model_name.strip()
-            if isinstance(model_name, str) and model_name.strip()
-            else self._settings.llm_model
-        )
-        token_usage = _extract_token_usage(getattr(raw_resp, "usage", None))
-        latency_ms = round(max(0.0, end_time - call_start) * 1000.0, 2)
+        if resp is None:
+            assert last_exc is not None
+            raise last_exc
+
+        if cache_allowed:
+            self._exact_cache[ckey] = resp
 
         logger.info(
             "gateway_completion_succeeded",
             provider=self._settings.llm_provider,
-            model=resolved_model,
-            latency_ms=latency_ms,
+            model=resp.model,
+            latency_ms=resp.latency_ms,
             calls_used=self._calls_used,
-            prompt_tokens=token_usage.prompt_tokens,
-            completion_tokens=token_usage.completion_tokens,
-            total_tokens=token_usage.total_tokens,
+            physical_attempts=resp.physical_attempts,
+            retry_count=resp.retry_count,
+            cache_hit=False,
+            prompt_tokens=resp.token_usage.prompt_tokens,
+            completion_tokens=resp.token_usage.completion_tokens,
+            total_tokens=resp.token_usage.total_tokens,
         )
-
-        return GatewayResponse(
-            content=content.strip(),
-            model=resolved_model,
-            provider=self._settings.llm_provider,
-            latency_ms=latency_ms,
-            token_usage=token_usage,
-        )
+        return resp
 
 
 _GEMINI_OPENAI_COMPAT_URL = (

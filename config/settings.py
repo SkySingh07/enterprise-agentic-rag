@@ -279,6 +279,67 @@ class Settings(BaseSettings):
             "Shared benchmark pacing limit in requests per minute (0 disables)."
         ),
     )
+
+    # Phase 7 Guardrails, self-hosted Portkey, and observability configuration
+    guardrails_enabled: bool = Field(
+        default=True,
+        description="Enable input, retrieval, and output security guardrails.",
+    )
+    guardrails_config_dir: str = Field(
+        default="config/guardrails",
+        min_length=1,
+        max_length=260,
+        description="Directory containing NeMo Guardrails YAML and Colang files.",
+    )
+    guardrails_use_nemo_runtime: bool = Field(
+        default=False,
+        description="Load NeMo RailsConfig runtime alongside deterministic checks.",
+    )
+    portkey_base_url: str = Field(
+        default="http://localhost:8787/v1",
+        min_length=1,
+        max_length=260,
+        description="Base URL for open-source self-hosted Portkey gateway.",
+    )
+    portkey_max_retries: int = Field(
+        default=2,
+        ge=0,
+        le=3,
+        description="Maximum bounded transient retries inside PortkeyGatewayClient.",
+    )
+    portkey_retry_base_delay_seconds: float = Field(
+        default=0.5,
+        ge=0.0,
+        le=5.0,
+        description="Base exponential backoff delay for transient Portkey retries.",
+    )
+    portkey_cache_enabled: bool = Field(
+        default=False,
+        description="Enable exact-match response cache (disabled during evaluation).",
+    )
+    portkey_fallback_model: str | None = Field(
+        default=None,
+        max_length=100,
+        description="Optional explicit free-tier fallback model for Portkey.",
+    )
+    logfire_enabled: bool = Field(
+        default=False,
+        description="Enable optional Pydantic Logfire instrumentation.",
+    )
+    langsmith_enabled: bool = Field(
+        default=False,
+        description="Enable optional LangSmith tracing.",
+    )
+    langsmith_project: str = Field(
+        default="enterprise-agentic-rag",
+        min_length=1,
+        max_length=128,
+        description="LangSmith project name when langsmith_enabled=True.",
+    )
+    observability_capture_raw_text: bool = Field(
+        default=False,
+        description="Never transmit raw questions, prompts, or chunks by default.",
+    )
     ingestion_parse_timeout_seconds: int = Field(
         default=180,
         ge=10,

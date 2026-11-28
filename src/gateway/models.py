@@ -62,3 +62,6 @@ class GatewayResponse(BaseModel):
     provider: str = Field(min_length=1)
     latency_ms: float = Field(ge=0.0)
     token_usage: TokenUsage = Field(default_factory=TokenUsage)
+    cache_hit: bool = False
+    physical_attempts: int = Field(default=1, ge=0)
+    retry_count: int = Field(default=0, ge=0)

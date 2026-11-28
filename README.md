@@ -196,6 +196,12 @@ uv run --locked --extra ingest python scripts/ask.py --system agentic --query "H
 uv run --locked --extra ingest --extra eval python scripts/evaluate.py --system agentic --split dev --candidate-top-k 10 --top-k 5 --per-namespace-top-k 10 --semantic
 ```
 
+## Security, Self-Hosted Portkey & Observability (Phase 7)
+
+- **Guardrails (`src/guardrails/`, `config/guardrails/`):** Input, retrieval-context (indirect injection quarantine), and output (credential leak prevention) guardrails execute deterministically with zero extra LLM calls; optional NeMo Guardrails runtime (`nemoguardrails==0.25.0`, `uv sync --extra guardrails`) can be enabled via `GUARDRAILS_USE_NEMO_RUNTIME=true`. Guardrails provide defense-in-depth and do not guarantee security.
+- **Self-Hosted Portkey (`docker/docker-compose.portkey.yml`, `config/portkey_config.json`):** `PortkeyGatewayClient` supports local open-source Portkey (`PORTKEY_BASE_URL=http://localhost:8787/v1`) with bounded retries (`429`/`503`/timeouts respecting `Retry-After` and deadlines), separate physical vs. logical call tracking, exact-match caching (disabled during evaluation), and explicit free-tier Gemini fallback (`PORTKEY_FALLBACK_MODEL`). `LLM_GATEWAY_BACKEND=direct_gemini` remains the default.
+- **Observability (`src/observability.py`):** Configurable Logfire (`LOGFIRE_ENABLED=false`) and LangSmith (`LANGSMITH_ENABLED=false`) tracing are disabled by default and redact raw questions, prompts, completions, document chunks, and secrets (`OBSERVABILITY_CAPTURE_RAW_TEXT=false`).
+
 Artifacts are written atomically to `data/evaluation_runs/<run_id>/` (git-ignored by default):
 - `run_metadata.json`, `generation_results.json`, `deterministic_metrics.json`, `summary.md`, and `semantic_metrics.json` (only when `--semantic` is enabled).
 - **Data sensitivity:** Evaluation artifacts can contain questions, generated answers, reference answers, and retrieved document text; handle accordingly. No API keys, credentials, or complete environment variables are recorded.

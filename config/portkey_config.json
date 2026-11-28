@@ -1,0 +1,17 @@
+{
+  "strategy": {
+    "mode": "fallback"
+  },
+  "targets": [
+    {
+      "provider": "google",
+      "override_params": {
+        "model": "gemini-3.1-flash-lite"
+      },
+      "retry": {
+        "attempts": 2,
+        "on_status_codes": [429, 503]
+      }
+    }
+  ]
+}

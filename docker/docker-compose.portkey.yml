@@ -1,0 +1,8 @@
+services:
+  portkey-gateway:
+    image: portkeyai/gateway:latest
+    ports:
+      - "8787:8787"
+    environment:
+      - NODE_ENV=production
+    restart: unless-stopped

@@ -1,0 +1,2 @@
+define flow check retrieval safety
+  $retrieval_result = execute check_retrieval_safety(chunks=$relevant_chunks)
