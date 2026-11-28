@@ -469,9 +469,10 @@ class EvaluationRunner:
         dataset_sha256: str | None = None,
         total_dataset_questions: int | None = None,
         pacer: Any = None,
+        allow_held_out_test: bool = False,
     ) -> EvaluationRunResult:
-        """Execute selected development questions and record all outcomes."""
-        if dataset.split == "test":
+        """Execute selected evaluation questions and record all outcomes."""
+        if dataset.split == "test" and not allow_held_out_test:
             raise EvaluationError(
                 "Held-out 'test' dataset execution is blocked until explicit final "
                 "evaluation approval"

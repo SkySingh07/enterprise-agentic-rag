@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import tempfile
@@ -681,3 +682,77 @@ def write_evaluation_artifacts(
         semantic_metrics_json=sem_path,
         summary_md=summary_path,
     )
+
+
+def load_comparison_rows(runs_dir: Path) -> list[dict[str, Any]]:
+    """Load non-fabricated comparison metrics from local evaluation run artifacts."""
+    if not runs_dir.is_dir():
+        return []
+    rows: list[dict[str, Any]] = []
+    for run_dir in sorted(runs_dir.iterdir()):
+        if not run_dir.is_dir():
+            continue
+        meta_path = run_dir / "run_metadata.json"
+        det_path = run_dir / "deterministic_metrics.json"
+        if not meta_path.is_file() or not det_path.is_file():
+            continue
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            det = json.loads(det_path.read_text(encoding="utf-8"))
+            sem_path = run_dir / "semantic_metrics.json"
+            sem = (
+                json.loads(sem_path.read_text(encoding="utf-8"))
+                if sem_path.is_file()
+                else None
+            )
+        except Exception:
+            continue
+
+        op = det.get("operational", {})
+        aggs = sem.get("aggregates", {}) if isinstance(sem, dict) else {}
+        rows.append(
+            {
+                "run_id": meta.get("run_id", run_dir.name),
+                "system_id": meta.get("system_id"),
+                "split": meta.get("split"),
+                "completed": op.get("completed_count"),
+                "selected": op.get("selected_questions"),
+                "strict_accuracy": det.get("strict_behavior_accuracy"),
+                "binary_accuracy": det.get("binary_answer_vs_abstention_accuracy"),
+                "doc_precision_at_5": det.get("doc_precision_at_k", {}).get("mean"),
+                "doc_recall_at_5": det.get("doc_recall_at_k", {}).get("mean"),
+                "retrieved_evidence_recall": det.get(
+                    "retrieved_evidence_recall", {}
+                ).get("mean"),
+                "supplied_evidence_recall": det.get("supplied_evidence_recall", {}).get(
+                    "mean"
+                ),
+                "citation_validity": det.get("citation_validity", {}).get("mean"),
+                "citation_evidence_overlap": det.get(
+                    "citation_evidence_overlap", {}
+                ).get("mean"),
+                "ragas_faithfulness": aggs.get("ragas_faithfulness", {}).get("mean"),
+                "ragas_answer_relevancy": aggs.get("ragas_answer_relevancy", {}).get(
+                    "mean"
+                ),
+                "ragas_context_precision": aggs.get("ragas_context_precision", {}).get(
+                    "mean"
+                ),
+                "ragas_context_recall": aggs.get("ragas_context_recall", {}).get(
+                    "mean"
+                ),
+                "judge_correctness": aggs.get("judge_answer_correctness", {}).get(
+                    "mean"
+                ),
+                "judge_completeness": aggs.get("judge_answer_completeness", {}).get(
+                    "mean"
+                ),
+                "mean_total_latency_ms": op.get("total_latency", {}).get("mean_ms"),
+                "p95_total_latency_ms": op.get("total_latency", {}).get("p95_ms"),
+                "generation_calls": op.get("llm_calls", {}).get("total"),
+                "semantic_calls": sem.get("total_llm_calls")
+                if isinstance(sem, dict)
+                else None,
+            }
+        )
+    return rows

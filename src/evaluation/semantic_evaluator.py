@@ -146,9 +146,10 @@ class SemanticEvaluator:
         dataset: EvaluationDataset,
         *,
         metric_config: SemanticMetricConfig | None = None,
+        allow_held_out_test: bool = False,
     ) -> SemanticEvaluationReport:
         """Evaluate completed run records with RAGAS and structured LLM judge."""
-        if dataset.split == "test":
+        if dataset.split == "test" and not allow_held_out_test:
             raise EvaluationError(
                 "Held-out 'test' semantic evaluation is blocked until explicit "
                 "final evaluation approval"

@@ -209,7 +209,8 @@ def test_gateway_budget_deadline_and_auth_enforcement() -> None:
             raise err
 
     rl_sdk = _RateLimitClient()
-    rl_gw = PortkeyGatewayClient(settings, client=rl_sdk)
+    no_retry_settings = Settings(_env_file=None, portkey_max_retries=0)
+    rl_gw = PortkeyGatewayClient(no_retry_settings, client=rl_sdk)
     with pytest.raises(GatewayRateLimitError, match="429"):
         rl_gw.create_chat_completion(messages=[{"role": "user", "content": "hi"}])
     assert rl_sdk.attempts == 1
@@ -228,7 +229,7 @@ def test_gateway_budget_deadline_and_auth_enforcement() -> None:
         chat = _Chat()
 
     failing_gw = PortkeyGatewayClient(
-        settings,
+        no_retry_settings,
         max_calls=1,
         client=_FailingClient(),
     )
@@ -241,12 +242,12 @@ def test_gateway_budget_deadline_and_auth_enforcement() -> None:
         failing_gw.create_chat_completion(messages=[{"role": "user", "content": "hi"}])
 
     # Post-response deadline check triggers GatewayTimeoutError.
-    ticks = iter([100.0, 100.0, 110.0])
+    ticks = iter([100.0, 100.0, 100.0, 110.0])
     sdk_client, _ = _fake_portkey_sdk_client(
         json.dumps({"status": "answered", "answer": "Answer [S1]."})
     )
     late_gw = PortkeyGatewayClient(
-        settings,
+        no_retry_settings,
         client=sdk_client,
         clock=lambda: next(ticks),
     )

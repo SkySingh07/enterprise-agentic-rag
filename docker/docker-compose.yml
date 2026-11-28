@@ -1,0 +1,38 @@
+services:
+  backend:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.backend
+    ports:
+      - "8000:8000"
+    env_file:
+      - ../.env
+    environment:
+      - API_ALLOW_LIVE_API=${API_ALLOW_LIVE_API:-false}
+    volumes:
+      - ../models:/app/models
+      - ../data/evaluation_runs:/app/data/evaluation_runs:ro
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.frontend
+    ports:
+      - "8501:8501"
+    environment:
+      - RAG_API_URL=http://backend:8000
+    volumes:
+      - ../data/evaluation_runs:/app/data/evaluation_runs:ro
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+  portkey:
+    image: portkeyai/gateway:latest
+    profiles: ["portkey"]
+    ports:
+      - "8787:8787"
+    environment:
+      - NODE_ENV=production
+    restart: unless-stopped

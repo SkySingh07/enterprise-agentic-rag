@@ -87,17 +87,26 @@ def _parse_metric_config(
 def _select_questions(
     dataset: EvaluationDataset,
     *,
+    start_index: int = 0,
     max_questions: int | None,
     question_ids: Sequence[str] | None,
 ) -> EvaluationDataset:
-    if max_questions is not None and question_ids:
-        raise ValueError("--max-questions and --question-id cannot be combined")
-    if max_questions is not None:
-        if isinstance(max_questions, bool) or max_questions < 1:
-            raise ValueError("--max-questions must be a positive integer")
-        return dataset.model_copy(
-            update={"questions": dataset.questions[:max_questions]}
+    if start_index < 0 or isinstance(start_index, bool):
+        raise ValueError("--start-index must be >= 0")
+    if (max_questions is not None or start_index > 0) and question_ids:
+        raise ValueError(
+            "--max-questions/--start-index and --question-id cannot be combined"
         )
+    if max_questions is not None or start_index > 0:
+        if max_questions is not None and (
+            isinstance(max_questions, bool) or max_questions < 1
+        ):
+            raise ValueError("--max-questions must be a positive integer")
+        end_idx = start_index + max_questions if max_questions is not None else None
+        sliced = dataset.questions[start_index:end_idx]
+        if not sliced:
+            raise ValueError("Selected question slice is empty")
+        return dataset.model_copy(update={"questions": sliced})
     if question_ids:
         parsed_ids: list[str] = []
         for item in question_ids:
@@ -292,6 +301,7 @@ def run_evaluate_cli(
     *,
     system: str = "baseline",
     split: str = "dev",
+    start_index: int = 0,
     max_questions: int | None = None,
     question_ids: Sequence[str] | None = None,
     top_k: int | None = None,
@@ -302,20 +312,21 @@ def run_evaluate_cli(
     output_dir: Path = _DEFAULT_OUTPUT_DIR,
     live: bool = False,
     acknowledge_free_tier: bool = False,
+    allow_held_out_test: bool = False,
     settings: Settings | None = None,
     dataset_path: Path | None = None,
     system_factory: Callable[[Settings], EvaluatedSystem] | None = None,
     semantic_evaluator_factory: Callable[[Settings], SemanticEvaluator] | None = None,
     warmup_fn: Callable[[Settings], tuple[Any, Any, str | None, float]] | None = None,
 ) -> int:
-    """Execute Phase 4E/5/6 offline dry-run or live evaluation."""
+    """Execute Phase 4E/5/6/8 offline dry-run or live evaluation."""
     if system not in ("baseline", "flashrank", "agentic"):
         raise ValueError(f"Unsupported system: {system!r}")
-    if split == "test":
+    if split == "test" and not allow_held_out_test:
         raise EvaluationError(
-            "Held-out 'test' split execution is blocked in Phase 4E.1"
+            "Held-out 'test' split execution is blocked until --allow-held-out-test"
         )
-    if split != "dev":
+    if split not in ("dev", "test"):
         raise ValueError(f"Unsupported dataset split: {split!r}")
 
     base_settings = settings or get_settings()
@@ -365,11 +376,13 @@ def run_evaluate_cli(
     )
     semantic_cfg = _parse_metric_config(semantic=semantic, metrics_arg=metrics)
 
-    resolved_dataset_path = dataset_path or _DEFAULT_DEV_DATASET
+    default_ds = _DEFAULT_TEST_DATASET if split == "test" else _DEFAULT_DEV_DATASET
+    resolved_dataset_path = dataset_path or default_ds
     full_dataset = load_evaluation_dataset(resolved_dataset_path)
     dataset_sha256 = compute_file_sha256(resolved_dataset_path)
     selected_dataset = _select_questions(
         full_dataset,
+        start_index=start_index,
         max_questions=max_questions,
         question_ids=question_ids,
     )
@@ -504,6 +517,7 @@ def run_evaluate_cli(
         dataset_sha256=dataset_sha256,
         total_dataset_questions=len(full_dataset.questions),
         pacer=shared_pacer,
+        allow_held_out_test=allow_held_out_test,
     )
     det_report = evaluate_run(
         run_result,
@@ -550,6 +564,7 @@ def run_evaluate_cli(
                 run_result,
                 selected_dataset,
                 metric_config=semantic_cfg,
+                allow_held_out_test=allow_held_out_test,
             )
 
     run_id = generate_run_id(
@@ -600,6 +615,12 @@ def main() -> int:
         default="dev",
         choices=["dev", "test"],
         help="Dataset split ('test' is blocked in Phase 4E.1).",
+    )
+    parser.add_argument(
+        "--start-index",
+        type=int,
+        default=0,
+        help="Starting question index for bounded/resumable evaluation batches.",
     )
     parser.add_argument(
         "--max-questions",
@@ -657,12 +678,18 @@ def main() -> int:
         action="store_true",
         help="Required with --live to acknowledge verified free-tier eligibility.",
     )
+    parser.add_argument(
+        "--allow-held-out-test",
+        action="store_true",
+        help="Explicit opt-in required to evaluate the frozen held-out test split.",
+    )
     args = parser.parse_args()
 
     try:
         return run_evaluate_cli(
             system=args.system,
             split=args.split,
+            start_index=args.start_index,
             max_questions=args.max_questions,
             question_ids=args.question_id,
             top_k=args.top_k,
@@ -673,6 +700,7 @@ def main() -> int:
             output_dir=args.output_dir,
             live=args.live,
             acknowledge_free_tier=args.acknowledge_free_tier_eligibility,
+            allow_held_out_test=args.allow_held_out_test,
         )
     except (ValueError, EvaluationError, GatewayError, FileExistsError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
