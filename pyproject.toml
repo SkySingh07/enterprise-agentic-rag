@@ -5,6 +5,7 @@ description = "Production-style Enterprise Agentic RAG assistant over Kubernetes
 readme = "README.md"
 requires-python = ">=3.11,<3.12"
 dependencies = [
+    "flashrank>=0.2.10",
     "httpx>=0.28.1",
     "pinecone>=10.3.0",
     "portkey-ai>=2.3.4",

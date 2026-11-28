@@ -178,6 +178,32 @@ class Settings(BaseSettings):
         description="Global top-k retrieved chunks returned after merging namespaces.",
     )
 
+    # Phase 5 FlashRank reranking configuration
+    reranker_model_name: str = Field(
+        default="ms-marco-MiniLM-L-12-v2",
+        min_length=1,
+        max_length=200,
+        description="Local CPU FlashRank cross-encoder model identifier.",
+    )
+    reranker_cache_dir: str = Field(
+        default="models/flashrank",
+        min_length=1,
+        max_length=260,
+        description="Local cache directory for FlashRank ONNX model files.",
+    )
+    reranker_max_length: int = Field(
+        default=512,
+        ge=64,
+        le=512,
+        description="Maximum token sequence length for FlashRank reranking.",
+    )
+    reranker_candidate_top_k: int = Field(
+        default=10,
+        ge=1,
+        le=50,
+        description="Candidate pool size retrieved before FlashRank reranking.",
+    )
+
     # Phase 3B/3C baseline context and LLM gateway configuration
     llm_gateway_backend: LlmGatewayBackend = Field(
         default="direct_gemini",

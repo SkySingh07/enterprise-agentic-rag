@@ -29,6 +29,7 @@ class BaselinePartialTelemetry:
     """Partial-stage telemetry captured even when a later stage fails."""
 
     retrieval_result: RetrievalResult | None = None
+    rerank_latency_ms: float | None = None
     llm_calls_attempted: int = 0
 
 

@@ -56,6 +56,7 @@ from src.evaluation.runner import (
     BaselineSystemAdapter,
     EvaluatedSystem,
     EvaluationRunner,
+    FlashRankSystemAdapter,
 )
 from src.evaluation.semantic_evaluator import SemanticEvaluator
 from src.evaluation.semantic_models import (
@@ -93,6 +94,7 @@ __all__ = [
     "EvaluationRunner",
     "EvidencePassage",
     "ExpectedBehavior",
+    "FlashRankSystemAdapter",
     "JudgeOutput",
     "LatencyStats",
     "OperationalMetricsSummary",

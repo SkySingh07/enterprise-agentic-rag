@@ -54,6 +54,7 @@ class EvaluatedChunkRecord(BaseModel):
     char_end: int | None = Field(default=None, ge=0)
     content_hash_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     score: float
+    rerank_score: float | None = None
     text: str = Field(min_length=1)
     supplied_to_llm: bool
 
@@ -79,6 +80,7 @@ class SystemEvaluationOutput(BaseModel):
     supplied_citations: tuple[CitationReference, ...] = ()
     used_citation_ids: tuple[str, ...] = ()
     retrieval_latency_ms: float | None = Field(default=None, ge=0.0)
+    rerank_latency_ms: float | None = Field(default=None, ge=0.0)
     generation_latency_ms: float | None = Field(default=None, ge=0.0)
     total_latency_ms: float | None = Field(default=None, ge=0.0)
     provider: str | None = None
@@ -107,6 +109,7 @@ class QuestionEvaluationRecord(BaseModel):
     supplied_citations: tuple[CitationReference, ...] = ()
     used_citation_ids: tuple[str, ...] = ()
     retrieval_latency_ms: float | None = Field(default=None, ge=0.0)
+    rerank_latency_ms: float | None = Field(default=None, ge=0.0)
     generation_latency_ms: float | None = Field(default=None, ge=0.0)
     total_latency_ms: float | None = Field(default=None, ge=0.0)
     provider: str | None = None
@@ -132,6 +135,8 @@ class EvaluationRunConfigSnapshot(BaseModel):
     namespaces: tuple[str, ...]
     retrieval_per_namespace_top_k: int
     retrieval_top_k: int
+    reranker_model_name: str | None = None
+    reranker_candidate_top_k: int | None = None
     llm_gateway_backend: str
     llm_provider: str
     llm_model: str

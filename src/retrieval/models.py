@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from numbers import Real
 from typing import Any, Literal
 
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, field_validator
@@ -70,6 +71,10 @@ class VectorQueryError(RetrievalError):
         return self.diagnostic.format_summary()
 
 
+class RerankerError(RetrievalError):
+    """Raised when FlashRank initialization, input, output, or deadline fails."""
+
+
 class RetrievedChunk(BaseModel):
     """Immutable, validated chunk returned by dense similarity retrieval."""
 
@@ -82,6 +87,7 @@ class RetrievedChunk(BaseModel):
     vector_id: str = Field(min_length=1, max_length=512)
     namespace: str = Field(min_length=1, max_length=64)
     score: float
+    rerank_score: float | None = None
     text: str = Field(min_length=1)
     document_id: str = Field(min_length=3, max_length=64)
     domain: Domain
@@ -99,11 +105,23 @@ class RetrievedChunk(BaseModel):
     @field_validator("score", mode="before")
     @classmethod
     def _validate_finite_score(cls, value: Any) -> float:
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
+        if isinstance(value, bool) or not isinstance(value, Real):
             raise ValueError("score must be a finite float")
         score = float(value)
         if not math.isfinite(score):
             raise ValueError("score must be finite")
+        return score
+
+    @field_validator("rerank_score", mode="before")
+    @classmethod
+    def _validate_finite_rerank_score(cls, value: Any) -> float | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, Real):
+            raise ValueError("rerank_score must be a finite float or None")
+        score = float(value)
+        if not math.isfinite(score):
+            raise ValueError("rerank_score must be finite")
         return score
 
 

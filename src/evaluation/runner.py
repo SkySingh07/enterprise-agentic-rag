@@ -9,6 +9,7 @@ from typing import Any, Protocol, runtime_checkable
 from config.settings import Settings
 from src.baseline.models import BaselineError, BaselineRAGResult
 from src.baseline.naive_rag import BaselineRAGService
+from src.baseline.reranked_rag import FlashRankRAGService
 from src.evaluation.models import EvaluationDataset, EvaluationError
 from src.evaluation.results import (
     EvaluatedChunkRecord,
@@ -27,7 +28,7 @@ from src.gateway.models import (
 )
 from src.ingestion.models import VectorStoreAuthError
 from src.logging import get_logger
-from src.retrieval.models import RetrievalError, VectorQueryError
+from src.retrieval.models import RerankerError, RetrievalError, VectorQueryError
 
 logger = get_logger(__name__)
 
@@ -61,6 +62,7 @@ def _map_baseline_result(result: BaselineRAGResult) -> SystemEvaluationOutput:
             char_end=ch.char_end,
             content_hash_sha256=ch.content_hash_sha256,
             score=ch.score,
+            rerank_score=ch.rerank_score,
             text=ch.text,
             supplied_to_llm=ch.vector_id in supplied_ids,
         )
@@ -74,6 +76,7 @@ def _map_baseline_result(result: BaselineRAGResult) -> SystemEvaluationOutput:
         supplied_citations=result.citations,
         used_citation_ids=result.used_citation_ids,
         retrieval_latency_ms=result.retrieval_latency_ms,
+        rerank_latency_ms=result.rerank_latency_ms,
         generation_latency_ms=result.generation_latency_ms,
         total_latency_ms=result.total_latency_ms,
         provider=result.provider,
@@ -142,12 +145,89 @@ class BaselineSystemAdapter:
                     char_end=ch.char_end,
                     content_hash_sha256=ch.content_hash_sha256,
                     score=ch.score,
+                    rerank_score=ch.rerank_score,
                     text=ch.text,
                     supplied_to_llm=False,
                 )
                 for ch in partial.retrieval_result.chunks
             )
         return chunks, retrieval_ms, partial.llm_calls_attempted
+
+
+class FlashRankSystemAdapter:
+    """System B adapter wrapping FlashRankRAGService with ground-truth isolation."""
+
+    system_id: SystemId = "system_b_flashrank"
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        service: FlashRankRAGService | None = None,
+        allow_live_api: bool = False,
+        allow_reranker_download: bool = False,
+    ) -> None:
+        self._service = service or FlashRankRAGService(
+            settings,
+            allow_live_api=allow_live_api,
+            allow_reranker_download=allow_reranker_download,
+        )
+
+    def evaluate_question(self, question: str) -> SystemEvaluationOutput:
+        """Pass only the raw question string to FlashRankRAGService."""
+        result = self._service.ask(question)
+        return _map_baseline_result(result)
+
+    def consume_last_partial_telemetry(
+        self,
+    ) -> (
+        tuple[
+            tuple[EvaluatedChunkRecord, ...],
+            float | None,
+            float | None,
+            int | None,
+        ]
+        | None
+    ):
+        """Extract partial retrieval/rerank/call telemetry after a failed ask()."""
+        consume = getattr(self._service, "consume_last_partial_telemetry", None)
+        if not callable(consume):
+            return None
+        partial = consume()
+        if partial is None:
+            return None
+        chunks: tuple[EvaluatedChunkRecord, ...] = ()
+        retrieval_ms: float | None = None
+        if partial.retrieval_result is not None:
+            retrieval_ms = partial.retrieval_result.duration_ms
+            chunks = tuple(
+                EvaluatedChunkRecord(
+                    vector_id=ch.vector_id,
+                    namespace=ch.namespace,
+                    document_id=ch.document_id,
+                    domain=ch.domain,
+                    title=ch.title,
+                    source_url=ch.source_url,
+                    source_version=ch.source_version,
+                    page_number=ch.page_number,
+                    chunk_index=ch.chunk_index,
+                    segment_index=ch.segment_index,
+                    char_start=ch.char_start,
+                    char_end=ch.char_end,
+                    content_hash_sha256=ch.content_hash_sha256,
+                    score=ch.score,
+                    rerank_score=ch.rerank_score,
+                    text=ch.text,
+                    supplied_to_llm=False,
+                )
+                for ch in partial.retrieval_result.chunks
+            )
+        return (
+            chunks,
+            retrieval_ms,
+            partial.rerank_latency_ms,
+            partial.llm_calls_attempted,
+        )
 
 
 def _classify_exception(
@@ -198,6 +278,8 @@ def _classify_exception(
             exc.format_diagnostic() or exc_name,
             False,
         )
+    if isinstance(exc, RerankerError):
+        return ("retrieval_error", "reranker_failure", exc_name, False)
     if isinstance(exc, RetrievalError):
         return ("retrieval_error", "retrieval_failure", exc_name, False)
     if isinstance(exc, (BaselineError, GatewayError)):
@@ -209,7 +291,9 @@ def _build_config_snapshot(
     settings: Settings,
     *,
     allow_live_api: bool,
+    system_id: SystemId = "system_a_baseline",
 ) -> EvaluationRunConfigSnapshot:
+    is_flashrank = system_id == "system_b_flashrank"
     return EvaluationRunConfigSnapshot(
         embedding_model_name=settings.embedding_model_name,
         embedding_dimension=settings.embedding_dimension,
@@ -220,6 +304,10 @@ def _build_config_snapshot(
         ),
         retrieval_per_namespace_top_k=settings.retrieval_per_namespace_top_k,
         retrieval_top_k=settings.retrieval_top_k,
+        reranker_model_name=settings.reranker_model_name if is_flashrank else None,
+        reranker_candidate_top_k=(
+            settings.reranker_candidate_top_k if is_flashrank else None
+        ),
         llm_gateway_backend=settings.llm_gateway_backend,
         llm_provider=settings.llm_provider,
         llm_model=settings.llm_model,
@@ -317,6 +405,7 @@ class EvaluationRunner:
                         supplied_citations=out.supplied_citations,
                         used_citation_ids=out.used_citation_ids,
                         retrieval_latency_ms=out.retrieval_latency_ms,
+                        rerank_latency_ms=out.rerank_latency_ms,
                         generation_latency_ms=out.generation_latency_ms,
                         total_latency_ms=out.total_latency_ms,
                         provider=out.provider,
@@ -330,12 +419,21 @@ class EvaluationRunner:
                 status, category, diag, should_halt = _classify_exception(exc)
                 partial_chunks: tuple[EvaluatedChunkRecord, ...] = ()
                 partial_ret_ms: float | None = None
+                partial_rerank_ms: float | None = None
                 partial_calls: int | None = None
                 consume = getattr(system, "consume_last_partial_telemetry", None)
                 if callable(consume):
                     partial = consume()
                     if partial is not None:
-                        partial_chunks, partial_ret_ms, partial_calls = partial
+                        if len(partial) == 4:
+                            (
+                                partial_chunks,
+                                partial_ret_ms,
+                                partial_rerank_ms,
+                                partial_calls,
+                            ) = partial
+                        else:
+                            partial_chunks, partial_ret_ms, partial_calls = partial
                 records.append(
                     QuestionEvaluationRecord(
                         question_id=q.question_id,
@@ -345,6 +443,7 @@ class EvaluationRunner:
                         status=status,
                         retrieved_chunks=partial_chunks,
                         retrieval_latency_ms=partial_ret_ms,
+                        rerank_latency_ms=partial_rerank_ms,
                         llm_calls_used=partial_calls,
                         failure_category=category,
                         failure_diagnostic=diag,
@@ -376,6 +475,7 @@ class EvaluationRunner:
             config_snapshot=_build_config_snapshot(
                 self._settings,
                 allow_live_api=self._allow_live_api,
+                system_id=system.system_id,
             ),
             started_at=started_at,
             completed_at=completed_at,

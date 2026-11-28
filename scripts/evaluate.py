@@ -30,6 +30,7 @@ from src.evaluation.runner import (  # noqa: E402
     BaselineSystemAdapter,
     EvaluatedSystem,
     EvaluationRunner,
+    FlashRankSystemAdapter,
 )
 from src.evaluation.semantic_evaluator import SemanticEvaluator  # noqa: E402
 from src.evaluation.semantic_models import (  # noqa: E402
@@ -236,6 +237,31 @@ def _build_warmed_baseline_system(
     return BaselineSystemAdapter(settings, service=service, allow_live_api=True)
 
 
+def _build_warmed_flashrank_system(
+    settings: Settings,
+    *,
+    tokenizer: Any,
+    embedder: Any,
+    reranker: Any,
+) -> FlashRankSystemAdapter:
+    from src.baseline.reranked_rag import FlashRankRAGService
+    from src.retrieval.retriever import PineconeRetriever
+
+    retriever = PineconeRetriever(
+        settings,
+        tokenizer=tokenizer,
+        embedder=embedder,
+        allow_live_api=True,
+    )
+    service = FlashRankRAGService(
+        settings,
+        retriever=retriever,
+        reranker=reranker,
+        allow_live_api=True,
+    )
+    return FlashRankSystemAdapter(settings, service=service, allow_live_api=True)
+
+
 def run_evaluate_cli(
     *,
     system: str = "baseline",
@@ -244,6 +270,7 @@ def run_evaluate_cli(
     question_ids: Sequence[str] | None = None,
     top_k: int | None = None,
     per_namespace_top_k: int | None = None,
+    candidate_top_k: int | None = None,
     semantic: bool = False,
     metrics: str | None = None,
     output_dir: Path = _DEFAULT_OUTPUT_DIR,
@@ -255,9 +282,9 @@ def run_evaluate_cli(
     semantic_evaluator_factory: Callable[[Settings], SemanticEvaluator] | None = None,
     warmup_fn: Callable[[Settings], tuple[Any, Any, str | None, float]] | None = None,
 ) -> int:
-    """Execute Phase 4E.1 offline dry-run or live baseline evaluation."""
-    if system != "baseline":
-        raise ValueError(f"Unsupported system in Phase 4E.1: {system!r}")
+    """Execute Phase 4E/5 offline dry-run or live baseline/flashrank evaluation."""
+    if system not in ("baseline", "flashrank"):
+        raise ValueError(f"Unsupported system: {system!r}")
     if split == "test":
         raise EvaluationError(
             "Held-out 'test' split execution is blocked in Phase 4E.1"
@@ -267,20 +294,39 @@ def run_evaluate_cli(
 
     base_settings = settings or get_settings()
     eff_top_k = top_k if top_k is not None else base_settings.retrieval_top_k
-    eff_per_ns = (
-        per_namespace_top_k
-        if per_namespace_top_k is not None
+    eff_cand_k = (
+        candidate_top_k
+        if candidate_top_k is not None
+        else base_settings.reranker_candidate_top_k
+    )
+    if system == "baseline" and candidate_top_k is not None:
+        raise ValueError("--candidate-top-k is only supported with --system flashrank")
+    if eff_top_k <= 0 or eff_cand_k <= 0:
+        raise ValueError("--top-k and --candidate-top-k must be positive")
+    if system == "flashrank" and eff_cand_k < eff_top_k:
+        raise ValueError("--candidate-top-k must be >= --top-k")
+
+    default_per_ns = (
+        max(base_settings.retrieval_per_namespace_top_k, eff_cand_k)
+        if system == "flashrank"
         else base_settings.retrieval_per_namespace_top_k
     )
-    if eff_top_k <= 0 or eff_per_ns <= 0:
-        raise ValueError("--top-k and --per-namespace-top-k must be positive")
-    if eff_per_ns < eff_top_k:
-        raise ValueError("--per-namespace-top-k must be >= --top-k")
+    eff_per_ns = (
+        per_namespace_top_k if per_namespace_top_k is not None else default_per_ns
+    )
+    if eff_per_ns <= 0:
+        raise ValueError("--per-namespace-top-k must be positive")
+    min_per_ns = eff_cand_k if system == "flashrank" else eff_top_k
+    if eff_per_ns < min_per_ns:
+        raise ValueError(
+            f"--per-namespace-top-k must be >= {min_per_ns} for --system {system}"
+        )
 
     effective_settings = base_settings.model_copy(
         update={
             "retrieval_top_k": eff_top_k,
             "retrieval_per_namespace_top_k": eff_per_ns,
+            "reranker_candidate_top_k": eff_cand_k,
         }
     )
     _validate_zero_cost_safeguards(
@@ -325,11 +371,17 @@ def run_evaluate_cli(
             f"  Questions: {selected_count}/{len(full_dataset.questions)} "
             f"ids={[q.question_id for q in selected_dataset.questions]}"
         )
+        rerank_info = (
+            f" reranker={effective_settings.reranker_model_name} "
+            f"candidate_top_k={eff_cand_k}"
+            if system == "flashrank"
+            else ""
+        )
         print(
             f"  System: {system} | backend={effective_settings.llm_gateway_backend} "
             f"provider={effective_settings.llm_provider} "
             f"model={effective_settings.llm_model} "
-            f"top_k={eff_top_k} per_ns_top_k={eff_per_ns}"
+            f"top_k={eff_top_k} per_ns_top_k={eff_per_ns}{rerank_info}"
         )
         print(
             f"  Metrics: deterministic=enabled "
@@ -354,9 +406,11 @@ def run_evaluate_cli(
     )
 
     warmup_ms: float | None = None
+    rerank_warmup_ms: float | None = None
     embedding_revision: str | None = None
     tokenizer: Any = None
     embedder: Any = None
+    reranker: Any = None
     if warmup_fn is not None:
         tokenizer, embedder, embedding_revision, warmup_ms = warmup_fn(
             effective_settings
@@ -365,22 +419,38 @@ def run_evaluate_cli(
         tokenizer, embedder, embedding_revision, warmup_ms = _warm_up_local_models(
             effective_settings
         )
+        if system == "flashrank":
+            from src.retrieval.reranker import FlashRankReranker
+
+            reranker = FlashRankReranker(effective_settings, allow_download=False)
+            rerank_warmup_ms = reranker.warm_up()
 
     if warmup_ms is not None:
         print(
             f"  Local model warm-up: {warmup_ms:.2f} ms "
             f"(embedding_revision={embedding_revision or 'N/A'})"
         )
+    if rerank_warmup_ms is not None:
+        print(
+            f"  FlashRank warm-up: {rerank_warmup_ms:.2f} ms "
+            f"(model={effective_settings.reranker_model_name})"
+        )
 
-    eval_system = (
-        system_factory(effective_settings)
-        if system_factory is not None
-        else _build_warmed_baseline_system(
+    if system_factory is not None:
+        eval_system = system_factory(effective_settings)
+    elif system == "flashrank":
+        eval_system = _build_warmed_flashrank_system(
+            effective_settings,
+            tokenizer=tokenizer,
+            embedder=embedder,
+            reranker=reranker,
+        )
+    else:
+        eval_system = _build_warmed_baseline_system(
             effective_settings,
             tokenizer=tokenizer,
             embedder=embedder,
         )
-    )
     runner = EvaluationRunner(effective_settings, allow_live_api=True)
     shared_pacer = None
     if effective_settings.eval_requests_per_minute > 0.0:
@@ -456,6 +526,7 @@ def run_evaluate_cli(
         semantic_config=semantic_cfg,
         embedding_revision=embedding_revision,
         warmup_duration_ms=warmup_ms,
+        rerank_warmup_duration_ms=rerank_warmup_ms,
         semantic_skipped_reason=sem_skipped_reason,
         git_commit_sha=git_sha,
         git_dirty=git_dirty,
@@ -481,8 +552,8 @@ def main() -> int:
     parser.add_argument(
         "--system",
         default="baseline",
-        choices=["baseline"],
-        help="Evaluated system identifier (Phase 4E.1 supports 'baseline').",
+        choices=["baseline", "flashrank"],
+        help="Evaluated system ('baseline' = System A, 'flashrank' = System B).",
     )
     parser.add_argument(
         "--split",
@@ -512,7 +583,13 @@ def main() -> int:
         "--per-namespace-top-k",
         type=int,
         default=None,
-        help="Per-namespace retrieval top-k override (must be >= --top-k).",
+        help="Per-namespace retrieval top-k override.",
+    )
+    parser.add_argument(
+        "--candidate-top-k",
+        type=int,
+        default=None,
+        help="Candidate pool size before FlashRank reranking (--system flashrank).",
     )
     parser.add_argument(
         "--semantic",
@@ -550,6 +627,7 @@ def main() -> int:
             question_ids=args.question_id,
             top_k=args.top_k,
             per_namespace_top_k=args.per_namespace_top_k,
+            candidate_top_k=args.candidate_top_k,
             semantic=args.semantic,
             metrics=args.metrics,
             output_dir=args.output_dir,

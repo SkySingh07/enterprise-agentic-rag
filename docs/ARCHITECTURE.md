@@ -399,8 +399,8 @@ Dependencies are managed strictly through `uv` inside the project-local Python 3
 
 ### 8.1 Controlled Ablation Study
 All three system configurations are evaluated under frozen conditions (identical document corpus, identical generator model, consistent top-k/context budgets, and response caching **disabled**):
-- **Condition A:** Baseline vector-search RAG.
-- **Condition B:** Baseline RAG + FlashRank reranking.
+- **Condition A:** Baseline vector-search RAG (`system_a_baseline`, `BaselineRAGService`).
+- **Condition B:** Baseline RAG + FlashRank reranking (`system_b_flashrank`, `FlashRankRAGService` + `FlashRankReranker` using `ms-marco-MiniLM-L-12-v2` with `reranker_candidate_top_k=10` -> `retrieval_top_k=5`).
 - **Condition C:** FlashRank + LangGraph agentic retrieval.
 
 ### 8.2 Metric Suite & Dataset Hygiene

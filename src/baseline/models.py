@@ -108,6 +108,8 @@ class BaselineRAGResult(BaseModel):
     retrieved_chunks: int = Field(ge=0)
     omitted_context_chunks: int = Field(ge=0)
     retrieval_latency_ms: float = Field(ge=0.0)
+    rerank_latency_ms: float | None = Field(default=None, ge=0.0)
+    reranker_model_name: str | None = None
     generation_latency_ms: float = Field(ge=0.0)
     total_latency_ms: float = Field(ge=0.0)
     model: str = Field(min_length=1)

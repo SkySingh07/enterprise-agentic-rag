@@ -173,6 +173,17 @@ uv run --locked --extra ingest --extra eval python scripts/evaluate.py --system 
 uv run --locked --extra ingest --extra eval python scripts/evaluate.py --system baseline --split dev --max-questions 3 --semantic --live --acknowledge-free-tier-eligibility
 ```
 
+## FlashRank Reranking — System B (Phase 5)
+
+Phase 5 adds `FlashRankReranker` (`src/retrieval/reranker.py`), `FlashRankRAGService` (`src/baseline/reranked_rag.py`), and `FlashRankSystemAdapter` (`system_b_flashrank`).
+- **Default model:** `ms-marco-MiniLM-L-12-v2` (CPU ONNX via `flashrank`, cached under `models/flashrank`, `allow_download=False` by default).
+- **Candidate pool & final context:** Retrieves `reranker_candidate_top_k=10` candidates and reranks to `retrieval_top_k=5` chunks against the original user question while preserving original cosine scores, `rerank_score`, provenance, and the 30-second shared request deadline.
+- **Matched comparison CLI:**
+```powershell
+# Offline dry-run for System B (lazy; no model downloads or API calls)
+uv run --locked --extra ingest --extra eval python scripts/evaluate.py --system flashrank --split dev --candidate-top-k 10 --top-k 5 --per-namespace-top-k 10 --semantic
+```
+
 Artifacts are written atomically to `data/evaluation_runs/<run_id>/` (git-ignored by default):
 - `run_metadata.json`, `generation_results.json`, `deterministic_metrics.json`, `summary.md`, and `semantic_metrics.json` (only when `--semantic` is enabled).
 - **Data sensitivity:** Evaluation artifacts can contain questions, generated answers, reference answers, and retrieved document text; handle accordingly. No API keys, credentials, or complete environment variables are recorded.

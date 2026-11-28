@@ -52,6 +52,7 @@ class EvaluationRunMetadata(BaseModel):
     git_commit_sha: str | None = None
     git_dirty: bool | None = None
     retrieval_config: dict[str, Any]
+    reranker_config: dict[str, Any] | None = None
     embedding_config: dict[str, Any]
     generation_config: dict[str, Any]
     semantic_config: dict[str, Any] | None = None
@@ -137,6 +138,7 @@ def build_run_metadata(
     semantic_config: SemanticMetricConfig | None = None,
     embedding_revision: str | None = None,
     warmup_duration_ms: float | None = None,
+    rerank_warmup_duration_ms: float | None = None,
     semantic_skipped_reason: str | None = None,
     git_commit_sha: str | None = None,
     git_dirty: bool | None = None,
@@ -193,6 +195,16 @@ def build_run_metadata(
             "retrieval_top_k": snap.retrieval_top_k,
             "max_context_chars": snap.max_context_chars,
         },
+        reranker_config=(
+            {
+                "reranker_model_name": snap.reranker_model_name,
+                "reranker_candidate_top_k": snap.reranker_candidate_top_k,
+                "final_top_k": snap.retrieval_top_k,
+                "rerank_warmup_duration_ms": rerank_warmup_duration_ms,
+            }
+            if snap.reranker_model_name is not None
+            else None
+        ),
         embedding_config={
             "embedding_model_name": snap.embedding_model_name,
             "embedding_dimension": snap.embedding_dimension,
@@ -318,6 +330,21 @@ def render_markdown_summary(
             f"top_k={ret_cfg['retrieval_top_k']}, "
             f"per_ns_top_k={ret_cfg['retrieval_per_namespace_top_k']}, "
             f"max_context_chars={ret_cfg['max_context_chars']} |"
+        ),
+        *(
+            [
+                (
+                    f"| Reranker | `{metadata.reranker_config['reranker_model_name']}` "
+                    "(candidate_top_k="
+                    f"{metadata.reranker_config['reranker_candidate_top_k']}, "
+                    f"final_top_k={metadata.reranker_config['final_top_k']}, "
+                    "warmup="
+                    f"{_fmt_float(metadata.reranker_config.get('rerank_warmup_duration_ms'), 2)}"  # noqa: E501
+                    " ms) |"
+                )
+            ]
+            if metadata.reranker_config is not None
+            else []
         ),
         f"| Allow Live API | `{metadata.budget_settings['allow_live_api']}` |",
         (
@@ -459,6 +486,12 @@ def render_markdown_summary(
     )
     eval_tok_str = _fmt_int(eval_tok.total_tokens) if eval_tok is not None else "N/A"
 
+    from src.evaluation.metrics import _compute_latency_stats
+
+    rerank_stats = _compute_latency_stats(
+        [r.rerank_latency_ms for r in run_result.records]
+    )
+
     lines.extend(
         [
             "",
@@ -467,6 +500,11 @@ def render_markdown_summary(
             "| Latency Stage | Mean (ms) | p50 (ms) | p95 (ms) | Observed | Missing |",
             "|---|---:|---:|---:|---:|---:|",
             _latency_row("Retrieval", op.retrieval_latency),
+            *(
+                [_latency_row("Rerank (FlashRank)", rerank_stats)]
+                if metadata.reranker_config is not None
+                else []
+            ),
             _latency_row("Generation", op.generation_latency),
             _latency_row("Total", op.total_latency),
             "",

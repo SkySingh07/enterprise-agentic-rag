@@ -13,6 +13,7 @@ from src.baseline.models import (
     ContextBudgetError,
 )
 from src.baseline.naive_rag import BaselineRAGService
+from src.baseline.reranked_rag import FlashRankRAGService
 
 __all__ = [
     "AnswerGenerationError",
@@ -25,6 +26,7 @@ __all__ = [
     "CitationReference",
     "ConstructedContext",
     "ContextBudgetError",
+    "FlashRankRAGService",
     "build_baseline_messages",
     "build_context",
 ]
