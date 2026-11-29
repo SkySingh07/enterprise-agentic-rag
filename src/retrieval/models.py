@@ -19,6 +19,10 @@ RetrievalFailureStage = Literal[
     "deadline",
 ]
 
+RetrievalStrategy = Literal["dense", "hybrid"]
+ExecutedRetrievalStrategy = Literal["dense", "hybrid", "dense_fallback"]
+RetrievalScoreType = Literal["cosine", "rrf", "bm25"]
+
 
 class RetrievalFailureDiagnostic(BaseModel):
     """Sanitized failure diagnostic without credentials, queries, or raw messages."""
@@ -141,3 +145,14 @@ class RetrievalResult(BaseModel):
     chunks: tuple[RetrievedChunk, ...]
     per_namespace_counts: dict[str, int]
     duration_ms: float = Field(ge=0.0)
+    configured_strategy: RetrievalStrategy = "dense"
+    executed_strategy: ExecutedRetrievalStrategy = "dense"
+    score_type: RetrievalScoreType = "cosine"
+    dense_candidate_count: int | None = Field(default=None, ge=0)
+    lexical_candidate_count: int | None = Field(default=None, ge=0)
+    fused_candidate_count: int | None = Field(default=None, ge=0)
+    dense_latency_ms: float | None = Field(default=None, ge=0.0)
+    lexical_latency_ms: float | None = Field(default=None, ge=0.0)
+    fusion_latency_ms: float | None = Field(default=None, ge=0.0)
+    fallback_reason: str | None = Field(default=None, max_length=128)
+    lexical_index_fingerprint: str | None = Field(default=None, max_length=64)

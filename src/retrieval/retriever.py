@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import math
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 from config.settings import Settings
@@ -18,6 +20,13 @@ from src.ingestion.embedder import (
 from src.ingestion.tokenizer import HuggingFaceFastTokenizer, TokenizerAdapter
 from src.ingestion.vector_store import PineconeVectorStore
 from src.logging import get_logger
+from src.retrieval.fusion import HybridFusionError, reciprocal_rank_fusion
+from src.retrieval.lexical import (
+    LexicalIndexError,
+    LocalBM25Index,
+    compute_chunking_fingerprint,
+    compute_corpus_fingerprint_from_registry,
+)
 from src.retrieval.models import (
     QueryEmbeddingError,
     RetrievalFailureDiagnostic,
@@ -484,4 +493,250 @@ class PineconeRetriever:
             chunks=tuple(ranked),
             per_namespace_counts=per_namespace_counts,
             duration_ms=duration_ms,
+            configured_strategy="dense",
+            executed_strategy="dense",
+            score_type="cosine",
+            dense_candidate_count=len(ranked),
+            dense_latency_ms=duration_ms,
         )
+
+
+def _sanitize_lexical_fallback_reason(exc: Exception) -> str:
+    msg = str(exc).lower()
+    if "not found" in msg:
+        return "lexical_index_missing"
+    if "stale" in msg:
+        return "lexical_index_stale"
+    if "fingerprint" in msg:
+        return "lexical_index_fingerprint_mismatch"
+    if "malformed" in msg or "invalid" in msg or "chunk_count" in msg:
+        return "lexical_index_malformed"
+    return f"lexical_error:{type(exc).__name__}"[:128]
+
+
+class HybridRetriever:
+    """Combines dense Pinecone retrieval with local BM25 and 1-based RRF."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        dense_retriever: PineconeRetriever | None = None,
+        lexical_index: LocalBM25Index | None = None,
+        lexical_index_loader: Callable[[], LocalBM25Index] | None = None,
+        vector_store: PineconeVectorStore | None = None,
+        tokenizer: TokenizerAdapter | None = None,
+        embedder: EmbeddingBackend | None = None,
+        allow_live_api: bool = False,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._settings = settings
+        self._clock = clock
+        self._dense = dense_retriever or PineconeRetriever(
+            settings,
+            vector_store=vector_store,
+            tokenizer=tokenizer,
+            embedder=embedder,
+            allow_live_api=allow_live_api,
+            clock=clock,
+        )
+        self._lexical_index = lexical_index
+        self._lexical_loader = lexical_index_loader
+        self._index_lock = threading.Lock()
+
+    def _get_lexical_index(self) -> LocalBM25Index:
+        with self._index_lock:
+            if self._lexical_index is not None:
+                return self._lexical_index
+            if self._lexical_loader is not None:
+                self._lexical_index = self._lexical_loader()
+                return self._lexical_index
+
+            reg_path = Path("data/processed/ingestion_registry.json")
+            expected_corpus_fp = (
+                compute_corpus_fingerprint_from_registry(reg_path)
+                if reg_path.exists()
+                else None
+            )
+            expected_chunking_fp = compute_chunking_fingerprint(self._settings)
+            self._lexical_index = LocalBM25Index.load_json(
+                self._settings.lexical_index_path,
+                base_dir=Path.cwd(),
+                expected_corpus_fingerprint=expected_corpus_fp,
+                expected_chunking_fingerprint=expected_chunking_fp,
+                expected_bm25_k1=self._settings.bm25_k1,
+                expected_bm25_b=self._settings.bm25_b,
+            )
+            return self._lexical_index
+
+    def retrieve(
+        self,
+        query: str,
+        *,
+        namespaces: Sequence[str] | None = None,
+        per_namespace_top_k: int | None = None,
+        top_k: int | None = None,
+        timeout_seconds: float | None = None,
+        deadline: float | None = None,
+    ) -> RetrievalResult:
+        """Execute dense + lexical retrieval and fuse with deterministic RRF."""
+        if not isinstance(query, str) or not query.strip():
+            raise QueryEmbeddingError("Query must be a non-empty string")
+        normalized_query = query.strip()
+
+        effective_timeout = (
+            float(timeout_seconds)
+            if timeout_seconds is not None
+            else float(self._settings.vector_store_timeout_seconds)
+        )
+        if effective_timeout <= 0.0:
+            raise VectorQueryError("timeout_seconds must be positive")
+
+        start_time = self._clock()
+        effective_deadline = (
+            deadline if deadline is not None else start_time + effective_timeout
+        )
+        effective_top_k = top_k if top_k is not None else self._settings.retrieval_top_k
+
+        dense_res = self._dense.retrieve(
+            normalized_query,
+            namespaces=namespaces,
+            per_namespace_top_k=per_namespace_top_k,
+            top_k=effective_top_k,
+            timeout_seconds=timeout_seconds,
+            deadline=effective_deadline,
+        )
+
+        lex_start = self._clock()
+        if lex_start > effective_deadline:
+            raise VectorQueryError(
+                "Retrieval deadline exceeded before lexical retrieval",
+                diagnostic=RetrievalFailureDiagnostic(
+                    stage="deadline",
+                    exception_class="TimeoutError",
+                    elapsed_ms=round(max(0.0, lex_start - start_time) * 1000.0, 2),
+                    remaining_ms=round((effective_deadline - lex_start) * 1000.0, 2),
+                ),
+            )
+
+        try:
+            lex_index = self._get_lexical_index()
+            lexical_k = max(effective_top_k, self._settings.lexical_candidate_top_k)
+            lexical_chunks = lex_index.search(
+                normalized_query,
+                namespaces=dense_res.namespaces_queried,
+                top_k=lexical_k,
+                deadline=effective_deadline,
+                clock=self._clock,
+            )
+        except TimeoutError as exc:
+            now = self._clock()
+            raise VectorQueryError(
+                "Retrieval deadline exceeded during lexical retrieval",
+                diagnostic=RetrievalFailureDiagnostic(
+                    stage="deadline",
+                    exception_class="TimeoutError",
+                    elapsed_ms=round(max(0.0, now - start_time) * 1000.0, 2),
+                    remaining_ms=round((effective_deadline - now) * 1000.0, 2),
+                ),
+            ) from exc
+        except LexicalIndexError as exc:
+            lex_ms = round(max(0.0, self._clock() - lex_start) * 1000.0, 2)
+            total_ms = round(max(0.0, self._clock() - start_time) * 1000.0, 2)
+            reason = _sanitize_lexical_fallback_reason(exc)
+            logger.warning(
+                "hybrid_lexical_fallback",
+                reason=reason,
+                dense_candidates=len(dense_res.chunks),
+            )
+            return dense_res.model_copy(
+                update={
+                    "duration_ms": total_ms,
+                    "configured_strategy": "hybrid",
+                    "executed_strategy": "dense_fallback",
+                    "score_type": "cosine",
+                    "dense_candidate_count": len(dense_res.chunks),
+                    "lexical_candidate_count": 0,
+                    "fused_candidate_count": len(dense_res.chunks),
+                    "dense_latency_ms": dense_res.duration_ms,
+                    "lexical_latency_ms": lex_ms,
+                    "fusion_latency_ms": 0.0,
+                    "fallback_reason": reason,
+                    "lexical_index_fingerprint": None,
+                }
+            )
+
+        lex_ms = round(max(0.0, self._clock() - lex_start) * 1000.0, 2)
+        fusion_start = self._clock()
+        try:
+            fused = reciprocal_rank_fusion(
+                dense_res.chunks,
+                lexical_chunks,
+                k=self._settings.rrf_k,
+                top_k=effective_top_k,
+            )
+        except HybridFusionError as exc:
+            now = self._clock()
+            raise VectorQueryError(
+                "Hybrid RRF fusion failed due to chunk metadata conflict",
+                diagnostic=RetrievalFailureDiagnostic(
+                    stage="response_validation",
+                    exception_class=type(exc).__name__,
+                    elapsed_ms=round(max(0.0, now - start_time) * 1000.0, 2),
+                    remaining_ms=round((effective_deadline - now) * 1000.0, 2),
+                ),
+            ) from exc
+
+        fusion_ms = round(max(0.0, self._clock() - fusion_start) * 1000.0, 2)
+        total_ms = round(max(0.0, self._clock() - start_time) * 1000.0, 2)
+
+        return RetrievalResult(
+            query=normalized_query,
+            namespaces_queried=dense_res.namespaces_queried,
+            per_namespace_top_k=dense_res.per_namespace_top_k,
+            top_k=effective_top_k,
+            chunks=fused.chunks,
+            per_namespace_counts=dense_res.per_namespace_counts,
+            duration_ms=total_ms,
+            configured_strategy="hybrid",
+            executed_strategy="hybrid",
+            score_type="rrf",
+            dense_candidate_count=len(dense_res.chunks),
+            lexical_candidate_count=len(lexical_chunks),
+            fused_candidate_count=fused.unique_fused_count,
+            dense_latency_ms=dense_res.duration_ms,
+            lexical_latency_ms=lex_ms,
+            fusion_latency_ms=fusion_ms,
+            fallback_reason=None,
+            lexical_index_fingerprint=lex_index.index_fingerprint,
+        )
+
+
+def build_retriever(
+    settings: Settings,
+    *,
+    vector_store: PineconeVectorStore | None = None,
+    tokenizer: TokenizerAdapter | None = None,
+    embedder: EmbeddingBackend | None = None,
+    lexical_index: LocalBM25Index | None = None,
+    allow_live_api: bool = False,
+    clock: Callable[[], float] = time.monotonic,
+) -> PineconeRetriever | HybridRetriever:
+    """Build the configured dense or hybrid retriever from Settings."""
+    dense = PineconeRetriever(
+        settings,
+        vector_store=vector_store,
+        tokenizer=tokenizer,
+        embedder=embedder,
+        allow_live_api=allow_live_api,
+        clock=clock,
+    )
+    if settings.retrieval_strategy == "hybrid":
+        return HybridRetriever(
+            settings,
+            dense_retriever=dense,
+            lexical_index=lexical_index,
+            allow_live_api=allow_live_api,
+            clock=clock,
+        )
+    return dense

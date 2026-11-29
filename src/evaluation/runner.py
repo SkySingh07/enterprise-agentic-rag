@@ -102,6 +102,16 @@ class PartialEvaluationTelemetry(BaseModel):
     guardrail_failed_stage: str | None = None
     guardrail_failure_reason: str | None = None
     guardrail_llm_calls_used: int | None = None
+    configured_retrieval_strategy: str | None = None
+    executed_retrieval_strategy: str | None = None
+    dense_candidate_count: int | None = None
+    lexical_candidate_count: int | None = None
+    fused_candidate_count: int | None = None
+    dense_retrieval_latency_ms: float | None = None
+    lexical_retrieval_latency_ms: float | None = None
+    fusion_latency_ms: float | None = None
+    retrieval_fallback_reason: str | None = None
+    lexical_index_fingerprint: str | None = None
 
 
 def _to_evaluated_chunks(
@@ -233,6 +243,16 @@ def _normalize_partial_telemetry(
             guardrail_failed_stage=partial.guardrail_failed_stage,
             guardrail_failure_reason=partial.guardrail_failure_reason,
             guardrail_llm_calls_used=partial.guardrail_llm_calls_used,
+            configured_retrieval_strategy=partial.configured_retrieval_strategy,
+            executed_retrieval_strategy=partial.executed_retrieval_strategy,
+            dense_candidate_count=partial.dense_candidate_count,
+            lexical_candidate_count=partial.lexical_candidate_count,
+            fused_candidate_count=partial.fused_candidate_count,
+            dense_retrieval_latency_ms=partial.dense_retrieval_latency_ms,
+            lexical_retrieval_latency_ms=partial.lexical_retrieval_latency_ms,
+            fusion_latency_ms=partial.fusion_latency_ms,
+            retrieval_fallback_reason=partial.retrieval_fallback_reason,
+            lexical_index_fingerprint=partial.lexical_index_fingerprint,
         )
     # Fallback for custom/mock objects exposing legacy partial attributes
     ret_res = getattr(partial, "retrieval_result", None)
@@ -501,6 +521,10 @@ def _build_config_snapshot(
         ),
         retrieval_per_namespace_top_k=settings.retrieval_per_namespace_top_k,
         retrieval_top_k=settings.retrieval_top_k,
+        retrieval_strategy=settings.retrieval_strategy,
+        rrf_k=settings.rrf_k if settings.retrieval_strategy == "hybrid" else None,
+        bm25_k1=settings.bm25_k1 if settings.retrieval_strategy == "hybrid" else None,
+        bm25_b=settings.bm25_b if settings.retrieval_strategy == "hybrid" else None,
         reranker_model_name=settings.reranker_model_name if uses_reranker else None,
         reranker_candidate_top_k=(
             settings.reranker_candidate_top_k if uses_reranker else None

@@ -177,6 +177,10 @@ class EvaluationRunConfigSnapshot(BaseModel):
     namespaces: tuple[str, ...]
     retrieval_per_namespace_top_k: int
     retrieval_top_k: int
+    retrieval_strategy: str | None = None
+    rrf_k: int | None = None
+    bm25_k1: float | None = None
+    bm25_b: float | None = None
     reranker_model_name: str | None = None
     reranker_candidate_top_k: int | None = None
     llm_gateway_backend: str

@@ -12,6 +12,7 @@ EmbeddingDevice = Literal["cpu"]
 PineconeMetric = Literal["cosine"]
 LlamaParseTier = Literal["fast", "cost_effective", "agentic", "agentic_plus"]
 LlmGatewayBackend = Literal["direct_gemini", "portkey"]
+RetrievalStrategy = Literal["dense", "hybrid"]
 
 
 class Settings(BaseSettings):
@@ -191,6 +192,40 @@ class Settings(BaseSettings):
         ge=1,
         le=50,
         description="Global top-k retrieved chunks returned after merging namespaces.",
+    )
+    retrieval_strategy: RetrievalStrategy = Field(
+        default="dense",
+        description="Retrieval strategy ('dense' default, or opt-in 'hybrid' RRF).",
+    )
+    lexical_index_path: str = Field(
+        default="data/processed/lexical_index.json",
+        min_length=1,
+        max_length=260,
+        description="Path to the persisted local BM25 lexical index JSON artifact.",
+    )
+    bm25_k1: float = Field(
+        default=1.5,
+        ge=0.1,
+        le=5.0,
+        description="Okapi BM25 term-frequency saturation parameter k1.",
+    )
+    bm25_b: float = Field(
+        default=0.75,
+        ge=0.0,
+        le=1.0,
+        description="Okapi BM25 document length normalization parameter b.",
+    )
+    rrf_k: int = Field(
+        default=60,
+        ge=1,
+        le=1000,
+        description="Reciprocal Rank Fusion smoothing constant k (initial default 60).",
+    )
+    lexical_candidate_top_k: int = Field(
+        default=20,
+        ge=1,
+        le=200,
+        description="Maximum lexical BM25 candidates retrieved before RRF fusion.",
     )
 
     # Phase 5 FlashRank reranking configuration
@@ -486,6 +521,7 @@ class Settings(BaseSettings):
         "pinecone_metric",
         "llamaparse_tier",
         "llm_gateway_backend",
+        "retrieval_strategy",
         mode="before",
     )
     @classmethod

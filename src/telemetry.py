@@ -140,6 +140,17 @@ class ExecutionTelemetrySnapshot(BaseModel):
     guardrail_failed_stage: str | None = None
     guardrail_failure_reason: str | None = None
     guardrail_llm_calls_used: int | None = None
+    configured_retrieval_strategy: str | None = None
+    executed_retrieval_strategy: str | None = None
+    retrieval_score_type: str | None = None
+    dense_candidate_count: int | None = Field(default=None, ge=0)
+    lexical_candidate_count: int | None = Field(default=None, ge=0)
+    fused_candidate_count: int | None = Field(default=None, ge=0)
+    dense_retrieval_latency_ms: float | None = Field(default=None, ge=0.0)
+    lexical_retrieval_latency_ms: float | None = Field(default=None, ge=0.0)
+    fusion_latency_ms: float | None = Field(default=None, ge=0.0)
+    retrieval_fallback_reason: str | None = None
+    lexical_index_fingerprint: str | None = None
 
 
 _ACTIVE_TELEMETRY: ContextVar[ExecutionTelemetryTracker | None] = ContextVar(
@@ -244,6 +255,17 @@ class ExecutionTelemetryTracker:
         self._guardrail_failed_stage: str | None = None
         self._guardrail_failure_reason: str | None = None
         self._guardrail_llm_calls_used: int | None = None
+        self._configured_retrieval_strategy: str | None = None
+        self._executed_retrieval_strategy: str | None = None
+        self._retrieval_score_type: str | None = None
+        self._dense_candidate_count: int | None = None
+        self._lexical_candidate_count: int | None = None
+        self._fused_candidate_count: int | None = None
+        self._dense_retrieval_latency_ms: float | None = None
+        self._lexical_retrieval_latency_ms: float | None = None
+        self._fusion_latency_ms: float | None = None
+        self._retrieval_fallback_reason: str | None = None
+        self._lexical_index_fingerprint: str | None = None
 
     def enter_node(self, node_name: str) -> None:
         self._active_node = node_name
@@ -310,6 +332,17 @@ class ExecutionTelemetryTracker:
                 self._raw_retrieved_map[ch.vector_id] = ch
         prev_ms = self._retrieval_latency_ms or 0.0
         self._retrieval_latency_ms = round(prev_ms + max(0.0, result.duration_ms), 2)
+        self._configured_retrieval_strategy = result.configured_strategy
+        self._executed_retrieval_strategy = result.executed_strategy
+        self._retrieval_score_type = result.score_type
+        self._dense_candidate_count = result.dense_candidate_count
+        self._lexical_candidate_count = result.lexical_candidate_count
+        self._fused_candidate_count = result.fused_candidate_count
+        self._dense_retrieval_latency_ms = result.dense_latency_ms
+        self._lexical_retrieval_latency_ms = result.lexical_latency_ms
+        self._fusion_latency_ms = result.fusion_latency_ms
+        self._retrieval_fallback_reason = result.fallback_reason
+        self._lexical_index_fingerprint = result.lexical_index_fingerprint
         self.complete_operation("retrieval", result.duration_ms)
 
     def mark_rerank_started(self) -> None:
@@ -678,4 +711,15 @@ class ExecutionTelemetryTracker:
             guardrail_failed_stage=self._guardrail_failed_stage,
             guardrail_failure_reason=self._guardrail_failure_reason,
             guardrail_llm_calls_used=self._guardrail_llm_calls_used,
+            configured_retrieval_strategy=self._configured_retrieval_strategy,
+            executed_retrieval_strategy=self._executed_retrieval_strategy,
+            retrieval_score_type=self._retrieval_score_type,
+            dense_candidate_count=self._dense_candidate_count,
+            lexical_candidate_count=self._lexical_candidate_count,
+            fused_candidate_count=self._fused_candidate_count,
+            dense_retrieval_latency_ms=self._dense_retrieval_latency_ms,
+            lexical_retrieval_latency_ms=self._lexical_retrieval_latency_ms,
+            fusion_latency_ms=self._fusion_latency_ms,
+            retrieval_fallback_reason=self._retrieval_fallback_reason,
+            lexical_index_fingerprint=self._lexical_index_fingerprint,
         )

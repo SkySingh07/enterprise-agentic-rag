@@ -21,7 +21,7 @@ from src.logging import get_logger
 from src.observability import ObservabilityManager
 from src.retrieval.models import RetrievalResult
 from src.retrieval.reranker import FlashRankReranker
-from src.retrieval.retriever import PineconeRetriever
+from src.retrieval.retriever import HybridRetriever, PineconeRetriever, build_retriever
 from src.telemetry import (
     ExecutionTelemetrySnapshot,
     ExecutionTelemetryTracker,
@@ -38,7 +38,7 @@ class FlashRankRAGService:
         self,
         settings: Settings,
         *,
-        retriever: PineconeRetriever | None = None,
+        retriever: PineconeRetriever | HybridRetriever | None = None,
         reranker: FlashRankReranker | None = None,
         gateway_client: DirectGeminiGatewayClient | PortkeyGatewayClient | None = None,
         generator: BaselineGenerator | None = None,
@@ -62,7 +62,7 @@ class FlashRankRAGService:
                 model_name=settings.embedding_model_name,
                 allow_download=False,
             )
-            self._retriever = PineconeRetriever(
+            self._retriever = build_retriever(
                 settings,
                 tokenizer=tokenizer,
                 embedder=embedder,
