@@ -22,6 +22,7 @@ from src.gateway.client import (
 from src.gateway.models import GatewayError, TokenUsage
 from src.logging import get_logger
 from src.retrieval.models import RetrievalResult
+from src.telemetry import get_active_telemetry
 
 logger = get_logger(__name__)
 
@@ -151,7 +152,10 @@ class BaselineGenerator:
         deadline: float | None = None,
     ) -> BaselineAnswerResult:
         """Construct bounded context, invoke Portkey, and validate citations."""
+        telemetry = get_active_telemetry()
         if not retrieval_result.chunks:
+            if telemetry is not None:
+                telemetry.mark_generation_skipped()
             logger.info(
                 "baseline_generation_skipped_empty_retrieval",
                 status="insufficient_context",
@@ -179,17 +183,38 @@ class BaselineGenerator:
             retrieval_result,
             max_context_chars=self._settings.max_context_chars,
         )
+        if telemetry is not None:
+            telemetry.record_prepared_context([c.vector_id for c in context.citations])
         messages = build_baseline_messages(retrieval_result.query, context)
 
         try:
+            if telemetry is not None:
+                telemetry.mark_generation_invoked()
             gateway_resp = self._gateway.create_chat_completion(
                 messages=messages,
                 deadline=effective_deadline,
             )
-        except GatewayError:
+        except GatewayError as exc:
+            if telemetry is not None:
+                telemetry.mark_generation_failed(exc)
             raise
         except Exception as exc:
+            if telemetry is not None:
+                telemetry.mark_generation_failed(exc)
             raise AnswerGenerationError("Unexpected error calling LLM gateway") from exc
+
+        if telemetry is not None:
+            cache_hit = bool(getattr(gateway_resp, "cache_hit", False))
+            telemetry.record_gateway_response(
+                token_usage=gateway_resp.token_usage,
+                model=gateway_resp.model,
+                provider=gateway_resp.provider,
+                cache_hit=cache_hit,
+            )
+            telemetry.mark_generation_response(
+                cache_hit=cache_hit,
+                latency_ms=gateway_resp.latency_ms,
+            )
 
         status, answer_text = _parse_structured_llm_output(gateway_resp.content)
         valid_ids = {c.citation_id for c in context.citations}

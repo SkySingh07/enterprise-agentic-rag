@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any, Protocol, runtime_checkable
+
+from pydantic import BaseModel, ConfigDict
 
 from config.settings import Settings
 from src.agent.graph import AgenticRAGService
@@ -27,10 +30,17 @@ from src.gateway.models import (
     GatewayError,
     GatewayRateLimitError,
     GatewayTimeoutError,
+    TokenUsage,
 )
 from src.ingestion.models import VectorStoreAuthError
 from src.logging import get_logger
-from src.retrieval.models import RerankerError, RetrievalError, VectorQueryError
+from src.retrieval.models import (
+    RerankerError,
+    RetrievalError,
+    RetrievedChunk,
+    VectorQueryError,
+)
+from src.telemetry import ExecutionTelemetrySnapshot
 
 logger = get_logger(__name__)
 
@@ -46,29 +56,166 @@ class EvaluatedSystem(Protocol):
         ...
 
 
+class PartialEvaluationTelemetry(BaseModel):
+    """Typed partial telemetry extracted after a failed or completed ask() call."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    retrieved_chunks: tuple[EvaluatedChunkRecord, ...] = ()
+    retrieval_latency_ms: float | None = None
+    rerank_latency_ms: float | None = None
+    generation_latency_ms: float | None = None
+    total_latency_ms: float | None = None
+    provider: str | None = None
+    model: str | None = None
+    token_usage: TokenUsage | None = None
+    token_accounting_status: str | None = None
+    llm_calls_missing_usage: int | None = None
+    llm_calls_used: int | None = None
+    physical_attempts: int | None = None
+    nodes_visited: tuple[str, ...] = ()
+    nodes_completed: tuple[str, ...] = ()
+    failed_stage: str | None = None
+    failed_stage_latency_ms: float | None = None
+    quarantined_chunk_ids: tuple[str, ...] = ()
+    query_rewrite_count: int | None = None
+    query_rewrites_started: int | None = None
+    retrieval_attempt_count: int | None = None
+    retrieval_attempts_started: int | None = None
+    assessment_outcomes: tuple[str, ...] = ()
+    termination_reason: str | None = None
+    stage_latencies_ms: dict[str, float] | None = None
+
+
+def _to_evaluated_chunks(
+    chunks: Sequence[RetrievedChunk],
+    *,
+    supplied_ids: set[str] | None = None,
+    submitted_to_generation: bool | None = None,
+) -> tuple[EvaluatedChunkRecord, ...]:
+    """Convert RetrievedChunk records into EvaluatedChunkRecord without guessing."""
+    records: list[EvaluatedChunkRecord] = []
+    for ch in chunks:
+        if supplied_ids is not None:
+            supplied: bool | None = ch.vector_id in supplied_ids
+        elif submitted_to_generation is False:
+            supplied = False
+        else:
+            supplied = None
+        records.append(
+            EvaluatedChunkRecord(
+                vector_id=ch.vector_id,
+                namespace=ch.namespace,
+                document_id=ch.document_id,
+                domain=ch.domain,
+                title=ch.title,
+                source_url=ch.source_url,
+                source_version=ch.source_version,
+                page_number=ch.page_number,
+                chunk_index=ch.chunk_index,
+                segment_index=ch.segment_index,
+                char_start=ch.char_start,
+                char_end=ch.char_end,
+                content_hash_sha256=ch.content_hash_sha256,
+                score=ch.score,
+                rerank_score=ch.rerank_score,
+                text=ch.text,
+                supplied_to_llm=supplied,
+            )
+        )
+    return tuple(records)
+
+
+def _normalize_partial_telemetry(
+    partial: Any,
+) -> PartialEvaluationTelemetry | None:
+    """Normalize a raw partial telemetry object into PartialEvaluationTelemetry."""
+    if partial is None:
+        return None
+    if isinstance(partial, PartialEvaluationTelemetry):
+        return partial
+    if isinstance(partial, ExecutionTelemetrySnapshot):
+        raw_chunks = (
+            partial.retrieved_chunks
+            if partial.retrieved_chunks
+            else (
+                partial.retrieval_result.chunks
+                if partial.retrieval_result is not None
+                else ()
+            )
+        )
+        supplied_ids = (
+            set(partial.prepared_context_chunk_ids)
+            if partial.submitted_to_generation is True
+            and partial.prepared_context_chunk_ids is not None
+            else None
+        )
+        ret_ms = (
+            partial.retrieval_latency_ms
+            if partial.retrieval_latency_ms is not None
+            else (
+                partial.retrieval_result.duration_ms
+                if partial.retrieval_result is not None
+                else None
+            )
+        )
+        return PartialEvaluationTelemetry(
+            retrieved_chunks=_to_evaluated_chunks(
+                raw_chunks,
+                supplied_ids=supplied_ids,
+                submitted_to_generation=partial.submitted_to_generation,
+            ),
+            retrieval_latency_ms=ret_ms,
+            rerank_latency_ms=partial.rerank_latency_ms,
+            generation_latency_ms=partial.generation_latency_ms,
+            total_latency_ms=partial.total_latency_ms,
+            provider=partial.provider,
+            model=partial.model,
+            token_usage=partial.token_usage,
+            token_accounting_status=partial.token_accounting_status,
+            llm_calls_missing_usage=partial.llm_calls_missing_usage,
+            llm_calls_used=partial.llm_calls_attempted,
+            physical_attempts=partial.physical_attempts,
+            nodes_visited=partial.nodes_entered,
+            nodes_completed=partial.nodes_completed,
+            failed_stage=partial.failed_stage,
+            failed_stage_latency_ms=partial.failed_stage_latency_ms,
+            quarantined_chunk_ids=partial.quarantined_chunk_ids,
+            query_rewrite_count=partial.query_rewrites_completed,
+            query_rewrites_started=partial.query_rewrites_started,
+            retrieval_attempt_count=partial.retrieval_attempts_completed,
+            retrieval_attempts_started=partial.retrieval_attempts_started,
+            assessment_outcomes=partial.assessment_outcomes,
+            termination_reason=partial.termination_reason,
+            stage_latencies_ms=(
+                dict(partial.stage_latencies_ms) if partial.stage_latencies_ms else None
+            ),
+        )
+    # Fallback for custom/mock objects exposing legacy partial attributes
+    ret_res = getattr(partial, "retrieval_result", None)
+    raw_chunks = ret_res.chunks if ret_res is not None else ()
+    ret_ms = ret_res.duration_ms if ret_res is not None else None
+    return PartialEvaluationTelemetry(
+        retrieved_chunks=_to_evaluated_chunks(raw_chunks),
+        retrieval_latency_ms=ret_ms,
+        rerank_latency_ms=getattr(partial, "rerank_latency_ms", None),
+        llm_calls_used=getattr(partial, "llm_calls_attempted", None),
+    )
+
+
+def _extract_partial_telemetry(service: Any) -> PartialEvaluationTelemetry | None:
+    """Safely extract typed partial telemetry from a service instance."""
+    consume = getattr(service, "consume_last_partial_telemetry", None)
+    if not callable(consume):
+        return None
+    return _normalize_partial_telemetry(consume())
+
+
 def _map_baseline_result(result: BaselineRAGResult) -> SystemEvaluationOutput:
     supplied_ids = {c.vector_id for c in result.citations}
-    chunk_records = tuple(
-        EvaluatedChunkRecord(
-            vector_id=ch.vector_id,
-            namespace=ch.namespace,
-            document_id=ch.document_id,
-            domain=ch.domain,
-            title=ch.title,
-            source_url=ch.source_url,
-            source_version=ch.source_version,
-            page_number=ch.page_number,
-            chunk_index=ch.chunk_index,
-            segment_index=ch.segment_index,
-            char_start=ch.char_start,
-            char_end=ch.char_end,
-            content_hash_sha256=ch.content_hash_sha256,
-            score=ch.score,
-            rerank_score=ch.rerank_score,
-            text=ch.text,
-            supplied_to_llm=ch.vector_id in supplied_ids,
-        )
-        for ch in result.retrieved_chunk_records
+    chunk_records = _to_evaluated_chunks(
+        result.retrieved_chunk_records,
+        supplied_ids=supplied_ids,
     )
     return SystemEvaluationOutput(
         status=result.status,
@@ -110,50 +257,9 @@ class BaselineSystemAdapter:
         result = self._service.ask(question)
         return _map_baseline_result(result)
 
-    def consume_last_partial_telemetry(
-        self,
-    ) -> (
-        tuple[
-            tuple[EvaluatedChunkRecord, ...],
-            float | None,
-            int | None,
-        ]
-        | None
-    ):
-        """Extract partial retrieval/call telemetry after a failed ask() call."""
-        consume = getattr(self._service, "consume_last_partial_telemetry", None)
-        if not callable(consume):
-            return None
-        partial = consume()
-        if partial is None:
-            return None
-        chunks: tuple[EvaluatedChunkRecord, ...] = ()
-        retrieval_ms: float | None = None
-        if partial.retrieval_result is not None:
-            retrieval_ms = partial.retrieval_result.duration_ms
-            chunks = tuple(
-                EvaluatedChunkRecord(
-                    vector_id=ch.vector_id,
-                    namespace=ch.namespace,
-                    document_id=ch.document_id,
-                    domain=ch.domain,
-                    title=ch.title,
-                    source_url=ch.source_url,
-                    source_version=ch.source_version,
-                    page_number=ch.page_number,
-                    chunk_index=ch.chunk_index,
-                    segment_index=ch.segment_index,
-                    char_start=ch.char_start,
-                    char_end=ch.char_end,
-                    content_hash_sha256=ch.content_hash_sha256,
-                    score=ch.score,
-                    rerank_score=ch.rerank_score,
-                    text=ch.text,
-                    supplied_to_llm=False,
-                )
-                for ch in partial.retrieval_result.chunks
-            )
-        return chunks, retrieval_ms, partial.llm_calls_attempted
+    def consume_last_partial_telemetry(self) -> PartialEvaluationTelemetry | None:
+        """Extract typed partial telemetry after a failed ask() call."""
+        return _extract_partial_telemetry(self._service)
 
 
 class FlashRankSystemAdapter:
@@ -180,81 +286,16 @@ class FlashRankSystemAdapter:
         result = self._service.ask(question)
         return _map_baseline_result(result)
 
-    def consume_last_partial_telemetry(
-        self,
-    ) -> (
-        tuple[
-            tuple[EvaluatedChunkRecord, ...],
-            float | None,
-            float | None,
-            int | None,
-        ]
-        | None
-    ):
-        """Extract partial retrieval/rerank/call telemetry after a failed ask()."""
-        consume = getattr(self._service, "consume_last_partial_telemetry", None)
-        if not callable(consume):
-            return None
-        partial = consume()
-        if partial is None:
-            return None
-        chunks: tuple[EvaluatedChunkRecord, ...] = ()
-        retrieval_ms: float | None = None
-        if partial.retrieval_result is not None:
-            retrieval_ms = partial.retrieval_result.duration_ms
-            chunks = tuple(
-                EvaluatedChunkRecord(
-                    vector_id=ch.vector_id,
-                    namespace=ch.namespace,
-                    document_id=ch.document_id,
-                    domain=ch.domain,
-                    title=ch.title,
-                    source_url=ch.source_url,
-                    source_version=ch.source_version,
-                    page_number=ch.page_number,
-                    chunk_index=ch.chunk_index,
-                    segment_index=ch.segment_index,
-                    char_start=ch.char_start,
-                    char_end=ch.char_end,
-                    content_hash_sha256=ch.content_hash_sha256,
-                    score=ch.score,
-                    rerank_score=ch.rerank_score,
-                    text=ch.text,
-                    supplied_to_llm=False,
-                )
-                for ch in partial.retrieval_result.chunks
-            )
-        return (
-            chunks,
-            retrieval_ms,
-            partial.rerank_latency_ms,
-            partial.llm_calls_attempted,
-        )
+    def consume_last_partial_telemetry(self) -> PartialEvaluationTelemetry | None:
+        """Extract typed partial telemetry after a failed ask() call."""
+        return _extract_partial_telemetry(self._service)
 
 
 def _map_agentic_result(result: AgenticRAGResult) -> SystemEvaluationOutput:
     supplied_ids = {c.vector_id for c in result.citations}
-    chunk_records = tuple(
-        EvaluatedChunkRecord(
-            vector_id=ch.vector_id,
-            namespace=ch.namespace,
-            document_id=ch.document_id,
-            domain=ch.domain,
-            title=ch.title,
-            source_url=ch.source_url,
-            source_version=ch.source_version,
-            page_number=ch.page_number,
-            chunk_index=ch.chunk_index,
-            segment_index=ch.segment_index,
-            char_start=ch.char_start,
-            char_end=ch.char_end,
-            content_hash_sha256=ch.content_hash_sha256,
-            score=ch.score,
-            rerank_score=ch.rerank_score,
-            text=ch.text,
-            supplied_to_llm=ch.vector_id in supplied_ids,
-        )
-        for ch in result.retrieved_chunk_records
+    chunk_records = _to_evaluated_chunks(
+        result.retrieved_chunk_records,
+        supplied_ids=supplied_ids,
     )
     return SystemEvaluationOutput(
         status=result.status,
@@ -304,56 +345,9 @@ class AgenticSystemAdapter:
         result = self._service.ask(question)
         return _map_agentic_result(result)
 
-    def consume_last_partial_telemetry(
-        self,
-    ) -> (
-        tuple[
-            tuple[EvaluatedChunkRecord, ...],
-            float | None,
-            float | None,
-            int | None,
-        ]
-        | None
-    ):
-        """Extract partial retrieval/rerank/call telemetry after a failed ask()."""
-        consume = getattr(self._service, "consume_last_partial_telemetry", None)
-        if not callable(consume):
-            return None
-        partial = consume()
-        if partial is None:
-            return None
-        chunks: tuple[EvaluatedChunkRecord, ...] = ()
-        retrieval_ms: float | None = None
-        if partial.retrieval_result is not None:
-            retrieval_ms = partial.retrieval_result.duration_ms
-            chunks = tuple(
-                EvaluatedChunkRecord(
-                    vector_id=ch.vector_id,
-                    namespace=ch.namespace,
-                    document_id=ch.document_id,
-                    domain=ch.domain,
-                    title=ch.title,
-                    source_url=ch.source_url,
-                    source_version=ch.source_version,
-                    page_number=ch.page_number,
-                    chunk_index=ch.chunk_index,
-                    segment_index=ch.segment_index,
-                    char_start=ch.char_start,
-                    char_end=ch.char_end,
-                    content_hash_sha256=ch.content_hash_sha256,
-                    score=ch.score,
-                    rerank_score=ch.rerank_score,
-                    text=ch.text,
-                    supplied_to_llm=False,
-                )
-                for ch in partial.retrieval_result.chunks
-            )
-        return (
-            chunks,
-            retrieval_ms,
-            partial.rerank_latency_ms,
-            partial.llm_calls_attempted,
-        )
+    def consume_last_partial_telemetry(self) -> PartialEvaluationTelemetry | None:
+        """Extract typed partial telemetry after a failed ask() call."""
+        return _extract_partial_telemetry(self._service)
 
 
 def _classify_exception(
@@ -518,72 +512,210 @@ class EvaluationRunner:
             attempted_count += 1
             if pacer is not None:
                 pacer.wait_for_slot()
+            retained_partial: PartialEvaluationTelemetry | None = None
+            partial_consumed = False
+
+            def _consume_once(
+                qid: str = q.question_id,
+            ) -> PartialEvaluationTelemetry | None:
+                nonlocal retained_partial, partial_consumed
+                if partial_consumed:
+                    return retained_partial
+                partial_consumed = True
+                try:
+                    consume = getattr(system, "consume_last_partial_telemetry", None)
+                    if callable(consume):
+                        retained_partial = _normalize_partial_telemetry(consume())
+                except Exception:
+                    logger.warning(
+                        "partial_telemetry_extraction_failed",
+                        question_id=qid,
+                        system_id=system.system_id,
+                    )
+                    retained_partial = None
+                return retained_partial
+
             try:
                 out = system.evaluate_question(q.question)
-                completed_count += 1
-                records.append(
-                    QuestionEvaluationRecord(
-                        question_id=q.question_id,
-                        question=q.question,
-                        system_id=system.system_id,
-                        split=dataset.split,
-                        status=out.status,
-                        answer_text=out.answer_text,
-                        retrieved_chunks=out.retrieved_chunks,
-                        supplied_context_text=out.supplied_context_text,
-                        supplied_citations=out.supplied_citations,
-                        used_citation_ids=out.used_citation_ids,
-                        retrieval_latency_ms=out.retrieval_latency_ms,
-                        rerank_latency_ms=out.rerank_latency_ms,
-                        generation_latency_ms=out.generation_latency_ms,
-                        total_latency_ms=out.total_latency_ms,
-                        provider=out.provider,
-                        model=out.model,
-                        token_usage=out.token_usage,
-                        llm_calls_used=out.llm_calls_used,
-                        nodes_visited=out.nodes_visited,
-                        query_rewrite_count=out.query_rewrite_count,
-                        retrieval_attempt_count=out.retrieval_attempt_count,
-                        assessment_outcomes=out.assessment_outcomes,
-                        termination_reason=out.termination_reason,
-                        stage_latencies_ms=out.stage_latencies_ms,
-                    )
+                extra_partial = _consume_once()
+
+                record = QuestionEvaluationRecord(
+                    question_id=q.question_id,
+                    question=q.question,
+                    system_id=system.system_id,
+                    split=dataset.split,
+                    status=out.status,
+                    answer_text=out.answer_text,
+                    retrieved_chunks=out.retrieved_chunks,
+                    supplied_context_text=out.supplied_context_text,
+                    supplied_citations=out.supplied_citations,
+                    used_citation_ids=out.used_citation_ids,
+                    retrieval_latency_ms=out.retrieval_latency_ms,
+                    rerank_latency_ms=out.rerank_latency_ms,
+                    generation_latency_ms=out.generation_latency_ms,
+                    total_latency_ms=out.total_latency_ms,
+                    provider=out.provider,
+                    model=out.model,
+                    token_usage=out.token_usage,
+                    token_accounting_status=(
+                        extra_partial.token_accounting_status
+                        if extra_partial is not None
+                        else None
+                    ),
+                    llm_calls_missing_usage=(
+                        extra_partial.llm_calls_missing_usage
+                        if extra_partial is not None
+                        else None
+                    ),
+                    llm_calls_used=out.llm_calls_used,
+                    physical_attempts=(
+                        extra_partial.physical_attempts
+                        if extra_partial is not None
+                        else None
+                    ),
+                    nodes_visited=out.nodes_visited,
+                    nodes_completed=(
+                        extra_partial.nodes_completed
+                        if extra_partial is not None
+                        else ()
+                    ),
+                    quarantined_chunk_ids=(
+                        extra_partial.quarantined_chunk_ids
+                        if extra_partial is not None
+                        else ()
+                    ),
+                    query_rewrite_count=out.query_rewrite_count,
+                    query_rewrites_started=(
+                        extra_partial.query_rewrites_started
+                        if extra_partial is not None
+                        else out.query_rewrite_count
+                    ),
+                    retrieval_attempt_count=out.retrieval_attempt_count,
+                    retrieval_attempts_started=(
+                        extra_partial.retrieval_attempts_started
+                        if extra_partial is not None
+                        else out.retrieval_attempt_count
+                    ),
+                    assessment_outcomes=out.assessment_outcomes,
+                    termination_reason=out.termination_reason,
+                    stage_latencies_ms=out.stage_latencies_ms,
                 )
+                records.append(record)
+                completed_count += 1
             except Exception as exc:
                 failed_count += 1
                 status, category, diag, should_halt = _classify_exception(exc)
-                partial_chunks: tuple[EvaluatedChunkRecord, ...] = ()
-                partial_ret_ms: float | None = None
-                partial_rerank_ms: float | None = None
-                partial_calls: int | None = None
-                consume = getattr(system, "consume_last_partial_telemetry", None)
-                if callable(consume):
-                    partial = consume()
-                    if partial is not None:
-                        if len(partial) == 4:
-                            (
-                                partial_chunks,
-                                partial_ret_ms,
-                                partial_rerank_ms,
-                                partial_calls,
-                            ) = partial
-                        else:
-                            partial_chunks, partial_ret_ms, partial_calls = partial
-                records.append(
-                    QuestionEvaluationRecord(
+                partial = _consume_once()
+                try:
+                    failed_record = QuestionEvaluationRecord(
                         question_id=q.question_id,
                         question=q.question,
                         system_id=system.system_id,
                         split=dataset.split,
                         status=status,
-                        retrieved_chunks=partial_chunks,
-                        retrieval_latency_ms=partial_ret_ms,
-                        rerank_latency_ms=partial_rerank_ms,
-                        llm_calls_used=partial_calls,
+                        retrieved_chunks=(
+                            partial.retrieved_chunks if partial is not None else ()
+                        ),
+                        retrieval_latency_ms=(
+                            partial.retrieval_latency_ms
+                            if partial is not None
+                            else None
+                        ),
+                        rerank_latency_ms=(
+                            partial.rerank_latency_ms if partial is not None else None
+                        ),
+                        generation_latency_ms=(
+                            partial.generation_latency_ms
+                            if partial is not None
+                            else None
+                        ),
+                        total_latency_ms=(
+                            partial.total_latency_ms if partial is not None else None
+                        ),
+                        provider=partial.provider if partial is not None else None,
+                        model=partial.model if partial is not None else None,
+                        token_usage=(
+                            partial.token_usage if partial is not None else None
+                        ),
+                        token_accounting_status=(
+                            partial.token_accounting_status
+                            if partial is not None
+                            else None
+                        ),
+                        llm_calls_missing_usage=(
+                            partial.llm_calls_missing_usage
+                            if partial is not None
+                            else None
+                        ),
+                        llm_calls_used=(
+                            partial.llm_calls_used if partial is not None else None
+                        ),
+                        physical_attempts=(
+                            partial.physical_attempts if partial is not None else None
+                        ),
+                        nodes_visited=(
+                            partial.nodes_visited if partial is not None else ()
+                        ),
+                        nodes_completed=(
+                            partial.nodes_completed if partial is not None else ()
+                        ),
+                        failed_stage=(
+                            partial.failed_stage if partial is not None else None
+                        ),
+                        failed_stage_latency_ms=(
+                            partial.failed_stage_latency_ms
+                            if partial is not None
+                            else None
+                        ),
+                        quarantined_chunk_ids=(
+                            partial.quarantined_chunk_ids if partial is not None else ()
+                        ),
+                        query_rewrite_count=(
+                            partial.query_rewrite_count if partial is not None else None
+                        ),
+                        query_rewrites_started=(
+                            partial.query_rewrites_started
+                            if partial is not None
+                            else None
+                        ),
+                        retrieval_attempt_count=(
+                            partial.retrieval_attempt_count
+                            if partial is not None
+                            else None
+                        ),
+                        retrieval_attempts_started=(
+                            partial.retrieval_attempts_started
+                            if partial is not None
+                            else None
+                        ),
+                        assessment_outcomes=(
+                            partial.assessment_outcomes if partial is not None else ()
+                        ),
+                        termination_reason=(
+                            partial.termination_reason if partial is not None else None
+                        ),
+                        stage_latencies_ms=(
+                            partial.stage_latencies_ms if partial is not None else None
+                        ),
                         failure_category=category,
                         failure_diagnostic=diag,
                     )
-                )
+                except Exception:
+                    logger.warning(
+                        "partial_telemetry_record_fallback",
+                        question_id=q.question_id,
+                        system_id=system.system_id,
+                    )
+                    failed_record = QuestionEvaluationRecord(
+                        question_id=q.question_id,
+                        question=q.question,
+                        system_id=system.system_id,
+                        split=dataset.split,
+                        status=status,
+                        failure_category=category,
+                        failure_diagnostic=diag,
+                    )
+                records.append(failed_record)
                 if should_halt:
                     halted_reason = f"halted_after_{category}"
 

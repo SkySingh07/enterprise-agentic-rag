@@ -8,7 +8,6 @@ from collections.abc import Callable, Sequence
 from config.settings import Settings
 from src.baseline.generator import BaselineGenerator
 from src.baseline.models import BaselineRAGResult
-from src.baseline.naive_rag import BaselinePartialTelemetry
 from src.gateway.client import (
     DirectGeminiGatewayClient,
     PortkeyGatewayClient,
@@ -21,6 +20,11 @@ from src.logging import get_logger
 from src.retrieval.models import RetrievalResult
 from src.retrieval.reranker import FlashRankReranker
 from src.retrieval.retriever import PineconeRetriever
+from src.telemetry import (
+    ExecutionTelemetrySnapshot,
+    ExecutionTelemetryTracker,
+    bind_telemetry,
+)
 
 logger = get_logger(__name__)
 
@@ -78,9 +82,9 @@ class FlashRankRAGService:
             allow_live_api=allow_live_api,
             clock=clock,
         )
-        self._last_partial_telemetry: BaselinePartialTelemetry | None = None
+        self._last_partial_telemetry: ExecutionTelemetrySnapshot | None = None
 
-    def consume_last_partial_telemetry(self) -> BaselinePartialTelemetry | None:
+    def consume_last_partial_telemetry(self) -> ExecutionTelemetrySnapshot | None:
         """Return and clear partial telemetry from the most recent ask() call."""
         telemetry = self._last_partial_telemetry
         self._last_partial_telemetry = None
@@ -97,6 +101,7 @@ class FlashRankRAGService:
         timeout_seconds: float | None = None,
     ) -> BaselineRAGResult:
         """Answer a user question with FlashRank reranking under one shared deadline."""
+        self._last_partial_telemetry = None
         if not isinstance(question, str) or not question.strip():
             raise ValueError("question must be a non-empty string")
         normalized_question = question.strip()
@@ -129,58 +134,104 @@ class FlashRankRAGService:
             raise ValueError("timeout_seconds must be positive")
 
         self._gateway.reset_budget()
-        self._last_partial_telemetry = None
         start_time = self._clock()
         deadline = start_time + effective_timeout
+        tracker = ExecutionTelemetryTracker(clock=self._clock, start_time=start_time)
         retrieval_result: RetrievalResult | None = None
         rerank_ms: float | None = None
 
         try:
-            retrieval_result = self._retriever.retrieve(
-                normalized_question,
-                namespaces=namespaces,
-                per_namespace_top_k=eff_per_ns,
-                top_k=eff_cand_k,
-                deadline=deadline,
-            )
-
-            if self._clock() > deadline:
-                raise GatewayTimeoutError(
-                    "Request deadline exceeded after retrieval before reranking"
+            with bind_telemetry(tracker):
+                tracker.mark_retrieval_started()
+                retrieval_result = self._retriever.retrieve(
+                    normalized_question,
+                    namespaces=namespaces,
+                    per_namespace_top_k=eff_per_ns,
+                    top_k=eff_cand_k,
+                    deadline=deadline,
                 )
+                tracker.mark_retrieval_completed(retrieval_result)
 
-            rerank_out = self._reranker.rerank(
-                normalized_question,
-                retrieval_result.chunks,
-                top_k=eff_top_k,
-                deadline=deadline,
-            )
-            rerank_ms = rerank_out.duration_ms
-            reranked_retrieval = retrieval_result.model_copy(
-                update={
-                    "chunks": rerank_out.chunks,
-                    "top_k": eff_top_k,
-                }
-            )
-            retrieval_result = reranked_retrieval
+                if self._clock() > deadline:
+                    tracker.mark_rerank_started()
+                    raise GatewayTimeoutError(
+                        "Request deadline exceeded after retrieval before reranking"
+                    )
 
-            if self._clock() > deadline:
-                raise GatewayTimeoutError(
-                    "Request deadline exceeded after reranking before generation"
+                tracker.mark_rerank_started()
+                rerank_out = self._reranker.rerank(
+                    normalized_question,
+                    retrieval_result.chunks,
+                    top_k=eff_top_k,
+                    deadline=deadline,
                 )
+                rerank_ms = rerank_out.duration_ms
+                reranked_retrieval = retrieval_result.model_copy(
+                    update={
+                        "chunks": rerank_out.chunks,
+                        "top_k": eff_top_k,
+                    }
+                )
+                retrieval_result = reranked_retrieval
+                tracker.mark_rerank_completed(rerank_out.chunks, rerank_ms)
 
-            answer_result = self._generator.generate(
-                reranked_retrieval,
-                deadline=deadline,
-            )
+                if self._clock() > deadline:
+                    tracker.mark_generation_started()
+                    raise GatewayTimeoutError(
+                        "Request deadline exceeded after reranking before generation"
+                    )
+
+                tracker.mark_generation_started()
+                answer_result = self._generator.generate(
+                    reranked_retrieval,
+                    deadline=deadline,
+                )
+                tracker.complete_operation("generation", answer_result.latency_ms)
+
+                tracker.enter_operation("result_validation")
+                total_ms = round(max(0.0, self._clock() - start_time) * 1000.0, 2)
+                rag_result = BaselineRAGResult(
+                    question=normalized_question,
+                    status=answer_result.status,
+                    answer_text=answer_result.answer_text,
+                    citations=answer_result.citations,
+                    used_citation_ids=answer_result.used_citation_ids,
+                    namespaces_queried=reranked_retrieval.namespaces_queried,
+                    per_namespace_counts=reranked_retrieval.per_namespace_counts,
+                    retrieved_chunks=len(reranked_retrieval.chunks),
+                    omitted_context_chunks=answer_result.omitted_context_chunks,
+                    retrieval_latency_ms=reranked_retrieval.duration_ms,
+                    rerank_latency_ms=rerank_ms,
+                    reranker_model_name=rerank_out.reranker_model_name,
+                    generation_latency_ms=answer_result.latency_ms,
+                    total_latency_ms=total_ms,
+                    model=answer_result.model,
+                    provider=answer_result.provider,
+                    token_usage=answer_result.token_usage,
+                    llm_calls_used=self._gateway.calls_used,
+                    retrieved_chunk_records=reranked_retrieval.chunks,
+                    supplied_context_text=answer_result.supplied_context_text,
+                )
+                tracker.complete_operation("result_validation")
+        except Exception:
+            try:
+                tracker.mark_failed()
+            except Exception as tel_exc:
+                logger.warning(
+                    "telemetry_mark_failed_error",
+                    error_class=type(tel_exc).__name__,
+                )
+            raise
         finally:
-            self._last_partial_telemetry = BaselinePartialTelemetry(
-                retrieval_result=retrieval_result,
-                rerank_latency_ms=rerank_ms,
-                llm_calls_attempted=self._gateway.calls_used,
-            )
+            try:
+                tracker.sync_gateway_counters(self._gateway)
+                self._last_partial_telemetry = tracker.snapshot()
+            except Exception as tel_exc:
+                logger.warning(
+                    "telemetry_finalization_failed",
+                    error_class=type(tel_exc).__name__,
+                )
 
-        total_ms = round(max(0.0, self._clock() - start_time) * 1000.0, 2)
         logger.info(
             "flashrank_rag_completed",
             status=answer_result.status,
@@ -193,26 +244,4 @@ class FlashRankRAGService:
             rerank_latency_ms=rerank_ms,
             total_latency_ms=total_ms,
         )
-
-        return BaselineRAGResult(
-            question=normalized_question,
-            status=answer_result.status,
-            answer_text=answer_result.answer_text,
-            citations=answer_result.citations,
-            used_citation_ids=answer_result.used_citation_ids,
-            namespaces_queried=reranked_retrieval.namespaces_queried,
-            per_namespace_counts=reranked_retrieval.per_namespace_counts,
-            retrieved_chunks=len(reranked_retrieval.chunks),
-            omitted_context_chunks=answer_result.omitted_context_chunks,
-            retrieval_latency_ms=reranked_retrieval.duration_ms,
-            rerank_latency_ms=rerank_ms,
-            reranker_model_name=rerank_out.reranker_model_name,
-            generation_latency_ms=answer_result.latency_ms,
-            total_latency_ms=total_ms,
-            model=answer_result.model,
-            provider=answer_result.provider,
-            token_usage=answer_result.token_usage,
-            llm_calls_used=self._gateway.calls_used,
-            retrieved_chunk_records=reranked_retrieval.chunks,
-            supplied_context_text=answer_result.supplied_context_text,
-        )
+        return rag_result

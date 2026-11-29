@@ -5,6 +5,8 @@ from __future__ import annotations
 import time
 import uuid
 from collections.abc import Callable, Sequence
+from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any
 
 from langgraph.graph import END, START, StateGraph
@@ -25,7 +27,6 @@ from src.agent.prompts import (
     parse_structured_output,
 )
 from src.baseline.generator import BaselineGenerator
-from src.baseline.naive_rag import BaselinePartialTelemetry
 from src.gateway.client import (
     DirectGeminiGatewayClient,
     PortkeyGatewayClient,
@@ -40,6 +41,12 @@ from src.observability import ObservabilityManager
 from src.retrieval.models import RetrievalResult, RetrievedChunk
 from src.retrieval.reranker import FlashRankReranker
 from src.retrieval.retriever import PineconeRetriever
+from src.telemetry import (
+    ExecutionTelemetrySnapshot,
+    ExecutionTelemetryTracker,
+    bind_telemetry,
+    get_active_telemetry,
+)
 
 logger = get_logger(__name__)
 
@@ -47,6 +54,20 @@ _DEFAULT_INSUFFICIENT_TEXT = (
     "Insufficient context was retrieved to answer this question."
 )
 _LANGGRAPH_RECURSION_LIMIT = 20
+
+
+@dataclass(frozen=True)
+class _RequestRetrievalParams:
+    namespaces: Sequence[str] | None
+    per_namespace_top_k: int | None
+    candidate_top_k: int
+    top_k: int
+
+
+_REQUEST_PARAMS: ContextVar[_RequestRetrievalParams | None] = ContextVar(
+    "agentic_request_params",
+    default=None,
+)
 
 
 def _add_tokens(a: TokenUsage, b: TokenUsage) -> TokenUsage:
@@ -134,16 +155,10 @@ class AgenticRAGService:
         self._observability = observability or ObservabilityManager(
             settings, clock=clock
         )
-        self._last_partial_telemetry: BaselinePartialTelemetry | None = None
-        self._active_retrieval_result: RetrievalResult | None = None
-        self._active_rerank_ms: float | None = None
-        self._active_namespaces: Sequence[str] | None = None
-        self._active_per_ns_top_k: int | None = None
-        self._active_cand_top_k: int = settings.reranker_candidate_top_k
-        self._active_top_k: int = settings.retrieval_top_k
+        self._last_partial_telemetry: ExecutionTelemetrySnapshot | None = None
         self._graph = self._compile_graph()
 
-    def consume_last_partial_telemetry(self) -> BaselinePartialTelemetry | None:
+    def consume_last_partial_telemetry(self) -> ExecutionTelemetrySnapshot | None:
         """Return and clear partial telemetry from the most recent ask() call."""
         telemetry = self._last_partial_telemetry
         self._last_partial_telemetry = None
@@ -157,13 +172,41 @@ class AgenticRAGService:
     ) -> GatewayResponse:
         if self._clock() > deadline:
             raise GatewayTimeoutError("Request deadline exceeded before agent LLM call")
-        return self._gateway.create_chat_completion(
-            messages=messages,
-            deadline=deadline,
+        telemetry = get_active_telemetry()
+        try:
+            resp = self._gateway.create_chat_completion(
+                messages=messages,
+                deadline=deadline,
+            )
+        except Exception as exc:
+            if telemetry is not None:
+                telemetry.record_gateway_call_failed(exc)
+            raise
+        if telemetry is not None:
+            telemetry.record_gateway_response(
+                token_usage=resp.token_usage,
+                model=resp.model,
+                provider=resp.provider,
+                cache_hit=bool(getattr(resp, "cache_hit", False)),
+            )
+        return resp
+
+    def _get_request_params(self) -> _RequestRetrievalParams:
+        params = _REQUEST_PARAMS.get()
+        if params is not None:
+            return params
+        return _RequestRetrievalParams(
+            namespaces=None,
+            per_namespace_top_k=None,
+            candidate_top_k=self._settings.reranker_candidate_top_k,
+            top_k=self._settings.retrieval_top_k,
         )
 
     def _node_analyze_question(self, state: AgentGraphState) -> dict[str, Any]:
         t0 = self._clock()
+        telemetry = get_active_telemetry()
+        if telemetry is not None:
+            telemetry.enter_node("analyze_question")
         visited = state["nodes_visited"] + ("analyze_question",)
         if self._clock() > state["deadline"]:
             raise GatewayTimeoutError("Request deadline exceeded in analyze_question")
@@ -171,6 +214,11 @@ class AgenticRAGService:
         in_decision = self._guardrails.check_input(state["original_question"])
         decisions = state["guardrail_decisions"] + (in_decision,)
         if not in_decision.allowed:
+            dur = round(max(0.0, self._clock() - t0) * 1000.0, 2)
+            if telemetry is not None:
+                telemetry.mark_generation_skipped()
+                telemetry.set_termination_reason("guardrail_input_blocked")
+                telemetry.complete_node("analyze_question", dur)
             return {
                 "nodes_visited": visited,
                 "guardrail_decisions": decisions,
@@ -183,6 +231,11 @@ class AgenticRAGService:
             }
 
         if self._gateway.calls_used >= state["max_logical_llm_calls"]:
+            dur = round(max(0.0, self._clock() - t0) * 1000.0, 2)
+            if telemetry is not None:
+                telemetry.mark_generation_skipped()
+                telemetry.set_termination_reason("budget_exhausted_before_analysis")
+                telemetry.complete_node("analyze_question", dur)
             return {
                 "nodes_visited": visited,
                 "guardrail_decisions": decisions,
@@ -195,11 +248,9 @@ class AgenticRAGService:
             deadline=state["deadline"],
         )
         parsed = parse_structured_output(resp.content, QuestionAnalysisOutput)
+        dur = round(max(0.0, self._clock() - t0) * 1000.0, 2)
         lat = dict(state["stage_latencies_ms"])
-        lat["analyze_question"] = round(
-            lat.get("analyze_question", 0.0) + max(0.0, self._clock() - t0) * 1000.0,
-            2,
-        )
+        lat["analyze_question"] = round(lat.get("analyze_question", 0.0) + dur, 2)
         updates: dict[str, Any] = {
             "nodes_visited": visited,
             "guardrail_decisions": decisions,
@@ -214,29 +265,42 @@ class AgenticRAGService:
             updates["answer_status"] = "clarify"
             updates["clarification_or_refusal_text"] = parsed.message
             updates["termination_reason"] = "ambiguous_question"
+            if telemetry is not None:
+                telemetry.set_termination_reason("ambiguous_question")
         elif parsed.intent == "off_topic":
             updates["answer_status"] = "refuse_off_topic"
             updates["clarification_or_refusal_text"] = parsed.message
             updates["termination_reason"] = "off_topic_question"
+            if telemetry is not None:
+                telemetry.set_termination_reason("off_topic_question")
+        if telemetry is not None:
+            telemetry.complete_node("analyze_question", dur)
         return updates
 
     def _node_retrieve_and_rerank(self, state: AgentGraphState) -> dict[str, Any]:
         t0 = self._clock()
+        telemetry = get_active_telemetry()
+        if telemetry is not None:
+            telemetry.enter_node("retrieve_and_rerank")
         visited = state["nodes_visited"] + ("retrieve_and_rerank",)
         if self._clock() > state["deadline"]:
             raise GatewayTimeoutError(
                 "Request deadline exceeded in retrieve_and_rerank"
             )
 
+        params = self._get_request_params()
         attempt = state["retrieval_attempt_count"] + 1
+        if telemetry is not None:
+            telemetry.mark_retrieval_started()
         retrieval_res = self._retriever.retrieve(
             state["active_query"],
-            namespaces=self._active_namespaces,
-            per_namespace_top_k=self._active_per_ns_top_k,
-            top_k=self._active_cand_top_k,
+            namespaces=params.namespaces,
+            per_namespace_top_k=params.per_namespace_top_k,
+            top_k=params.candidate_top_k,
             deadline=state["deadline"],
         )
-        self._active_retrieval_result = retrieval_res
+        if telemetry is not None:
+            telemetry.mark_retrieval_completed(retrieval_res)
 
         merged = _merge_candidates(
             state["accumulated_candidates"], retrieval_res.chunks
@@ -245,35 +309,37 @@ class AgenticRAGService:
         bounded_pool = sorted(
             merged.values(),
             key=lambda ch: (-ch.score, ch.vector_id),
-        )[: max(self._active_cand_top_k * 2, self._active_top_k)]
+        )[: max(params.candidate_top_k * 2, params.top_k)]
 
+        if telemetry is not None:
+            telemetry.mark_rerank_started()
         rerank_out = self._reranker.rerank(
             state["original_question"],
             bounded_pool,
-            top_k=self._active_top_k,
+            top_k=params.top_k,
             deadline=state["deadline"],
         )
+        if telemetry is not None:
+            telemetry.mark_rerank_completed(rerank_out.chunks, rerank_out.duration_ms)
+            telemetry.mark_retrieval_guardrail_started()
+
         safe_chunks, ret_decision = self._guardrails.check_retrieval(rerank_out.chunks)
 
         total_ret_ms = round(
             state["retrieval_latency_ms"] + retrieval_res.duration_ms, 2
         )
         total_rerank_ms = round(state["rerank_latency_ms"] + rerank_out.duration_ms, 2)
-        self._active_rerank_ms = total_rerank_ms
-        if safe_chunks:
-            self._active_retrieval_result = retrieval_res.model_copy(
-                update={
-                    "chunks": safe_chunks,
-                    "top_k": self._active_top_k,
-                    "duration_ms": total_ret_ms,
-                }
+        if telemetry is not None:
+            telemetry.mark_retrieval_guardrail_completed(
+                safe_chunks,
+                ret_decision.quarantined_chunk_ids,
             )
 
+        dur = round(max(0.0, self._clock() - t0) * 1000.0, 2)
         lat = dict(state["stage_latencies_ms"])
-        lat["retrieve_and_rerank"] = round(
-            lat.get("retrieve_and_rerank", 0.0) + max(0.0, self._clock() - t0) * 1000.0,
-            2,
-        )
+        lat["retrieve_and_rerank"] = round(lat.get("retrieve_and_rerank", 0.0) + dur, 2)
+        if telemetry is not None:
+            telemetry.complete_node("retrieve_and_rerank", dur)
         return {
             "nodes_visited": visited,
             "guardrail_decisions": state["guardrail_decisions"] + (ret_decision,),
@@ -290,10 +356,20 @@ class AgenticRAGService:
 
     def _node_assess_context(self, state: AgentGraphState) -> dict[str, Any]:
         t0 = self._clock()
+        telemetry = get_active_telemetry()
+        if telemetry is not None:
+            telemetry.enter_node("assess_context")
         visited = state["nodes_visited"] + ("assess_context",)
         chunks = state["reranked_chunks"]
         if not chunks:
             outcomes = state["assessment_outcomes"] + ("empty_retrieval",)
+            if telemetry is not None:
+                telemetry.record_selected_context(())
+                telemetry.record_assessment_outcome("empty_retrieval")
+                telemetry.complete_node(
+                    "assess_context",
+                    round(max(0.0, self._clock() - t0) * 1000.0, 2),
+                )
             return {
                 "nodes_visited": visited,
                 "context_assessment": ContextAssessmentOutput(
@@ -309,6 +385,12 @@ class AgenticRAGService:
         if self._clock() > state["deadline"]:
             raise GatewayTimeoutError("Request deadline exceeded in assess_context")
         if self._gateway.calls_used >= state["max_logical_llm_calls"]:
+            if telemetry is not None:
+                telemetry.set_termination_reason("budget_exhausted_before_assessment")
+                telemetry.complete_node(
+                    "assess_context",
+                    round(max(0.0, self._clock() - t0) * 1000.0, 2),
+                )
             return {
                 "nodes_visited": visited,
                 "answer_status": "insufficient_context",
@@ -335,11 +417,13 @@ class AgenticRAGService:
         else:
             outcome_label = "irrelevant_insufficient"
 
+        dur = round(max(0.0, self._clock() - t0) * 1000.0, 2)
         lat = dict(state["stage_latencies_ms"])
-        lat["assess_context"] = round(
-            lat.get("assess_context", 0.0) + max(0.0, self._clock() - t0) * 1000.0,
-            2,
-        )
+        lat["assess_context"] = round(lat.get("assess_context", 0.0) + dur, 2)
+        if telemetry is not None:
+            telemetry.record_selected_context(filtered_chunks)
+            telemetry.record_assessment_outcome(outcome_label)
+            telemetry.complete_node("assess_context", dur)
         return {
             "nodes_visited": visited,
             "context_assessment": assessment,
@@ -354,6 +438,9 @@ class AgenticRAGService:
 
     def _node_rewrite_query(self, state: AgentGraphState) -> dict[str, Any]:
         t0 = self._clock()
+        telemetry = get_active_telemetry()
+        if telemetry is not None:
+            telemetry.enter_node("rewrite_query")
         visited = state["nodes_visited"] + ("rewrite_query",)
         if self._clock() > state["deadline"]:
             raise GatewayTimeoutError("Request deadline exceeded in rewrite_query")
@@ -363,6 +450,8 @@ class AgenticRAGService:
             if state["context_assessment"] is not None
             else ""
         )
+        if telemetry is not None:
+            telemetry.mark_rewrite_started()
         resp = self._call_gateway(
             build_query_rewrite_messages(
                 state["original_question"],
@@ -372,11 +461,12 @@ class AgenticRAGService:
             deadline=state["deadline"],
         )
         rewritten = parse_structured_output(resp.content, QueryRewriteOutput)
+        dur = round(max(0.0, self._clock() - t0) * 1000.0, 2)
         lat = dict(state["stage_latencies_ms"])
-        lat["rewrite_query"] = round(
-            lat.get("rewrite_query", 0.0) + max(0.0, self._clock() - t0) * 1000.0,
-            2,
-        )
+        lat["rewrite_query"] = round(lat.get("rewrite_query", 0.0) + dur, 2)
+        if telemetry is not None:
+            telemetry.mark_rewrite_completed()
+            telemetry.complete_node("rewrite_query", dur)
         return {
             "nodes_visited": visited,
             "active_query": rewritten.rewritten_query,
@@ -391,10 +481,20 @@ class AgenticRAGService:
 
     def _node_generate_answer(self, state: AgentGraphState) -> dict[str, Any]:
         t0 = self._clock()
+        telemetry = get_active_telemetry()
+        if telemetry is not None:
+            telemetry.enter_node("generate_answer")
         visited = state["nodes_visited"] + ("generate_answer",)
         if self._clock() > state["deadline"]:
             raise GatewayTimeoutError("Request deadline exceeded in generate_answer")
         if self._gateway.calls_used >= state["max_logical_llm_calls"]:
+            if telemetry is not None:
+                telemetry.mark_generation_skipped()
+                telemetry.set_termination_reason("budget_exhausted_before_generation")
+                telemetry.complete_node(
+                    "generate_answer",
+                    round(max(0.0, self._clock() - t0) * 1000.0, 2),
+                )
             return {
                 "nodes_visited": visited,
                 "answer_status": "insufficient_context",
@@ -402,29 +502,38 @@ class AgenticRAGService:
                 "termination_reason": "budget_exhausted_before_generation",
             }
 
+        params = self._get_request_params()
         gen_retrieval = RetrievalResult(
             query=state["original_question"],
             namespaces_queried=state["namespaces_queried"]
             or (self._settings.pinecone_namespace_kubernetes,),
-            per_namespace_top_k=self._active_per_ns_top_k
+            per_namespace_top_k=params.per_namespace_top_k
             or self._settings.retrieval_per_namespace_top_k,
-            top_k=self._active_top_k,
+            top_k=params.top_k,
             chunks=state["reranked_chunks"],
             per_namespace_counts=state["per_namespace_counts"],
             duration_ms=state["retrieval_latency_ms"],
         )
+        if telemetry is not None:
+            telemetry.mark_generation_started()
         answer_res = self._generator.generate(
             gen_retrieval,
             deadline=state["deadline"],
         )
+        if telemetry is not None:
+            telemetry.complete_operation("generation", answer_res.latency_ms)
+            telemetry.enter_operation("output_guardrail")
         out_decision = self._guardrails.check_output(answer_res.answer_text)
+        if telemetry is not None:
+            telemetry.complete_operation("output_guardrail")
         decisions = state["guardrail_decisions"] + (out_decision,)
+        dur = round(max(0.0, self._clock() - t0) * 1000.0, 2)
         lat = dict(state["stage_latencies_ms"])
-        lat["generate_answer"] = round(
-            lat.get("generate_answer", 0.0) + max(0.0, self._clock() - t0) * 1000.0,
-            2,
-        )
+        lat["generate_answer"] = round(lat.get("generate_answer", 0.0) + dur, 2)
         if not out_decision.allowed:
+            if telemetry is not None:
+                telemetry.set_termination_reason("guardrail_output_blocked")
+                telemetry.complete_node("generate_answer", dur)
             return {
                 "nodes_visited": visited,
                 "guardrail_decisions": decisions,
@@ -449,6 +558,9 @@ class AgenticRAGService:
             if answer_res.status == "answered"
             else "generator_insufficient_context"
         )
+        if telemetry is not None:
+            telemetry.set_termination_reason(term_reason)
+            telemetry.complete_node("generate_answer", dur)
         return {
             "nodes_visited": visited,
             "guardrail_decisions": decisions,
@@ -468,10 +580,17 @@ class AgenticRAGService:
         }
 
     def _node_terminate_safe(self, state: AgentGraphState) -> dict[str, Any]:
+        telemetry = get_active_telemetry()
+        if telemetry is not None:
+            telemetry.enter_node("terminate_safe")
         visited = state["nodes_visited"] + ("terminate_safe",)
         status = state["answer_status"] or "insufficient_context"
         text = state["clarification_or_refusal_text"] or _DEFAULT_INSUFFICIENT_TEXT
         reason = state["termination_reason"] or "insufficient_context"
+        if telemetry is not None:
+            telemetry.mark_generation_skipped()
+            telemetry.set_termination_reason(reason)
+            telemetry.complete_node("terminate_safe", 0.0)
         return {
             "nodes_visited": visited,
             "answer_status": status,
@@ -557,6 +676,7 @@ class AgenticRAGService:
         timeout_seconds: float | None = None,
     ) -> AgenticRAGResult:
         """Execute System C LangGraph agentic RAG under shared deadline and budget."""
+        self._last_partial_telemetry = None
         if not isinstance(question, str) or not question.strip():
             raise ValueError("question must be a non-empty string")
         normalized_question = question.strip()
@@ -590,16 +710,19 @@ class AgenticRAGService:
 
         # Share ONE gateway budget and ONE deadline across the entire graph.
         self._gateway.reset_budget()
-        self._last_partial_telemetry = None
-        self._active_retrieval_result = None
-        self._active_rerank_ms = None
-        self._active_namespaces = namespaces
-        self._active_per_ns_top_k = eff_per_ns
-        self._active_cand_top_k = eff_cand_k
-        self._active_top_k = eff_top_k
-
         start_time = self._clock()
         deadline = start_time + effective_timeout
+        tracker = ExecutionTelemetryTracker(
+            clock=self._clock,
+            start_time=start_time,
+            track_agent_operations=True,
+        )
+        params = _RequestRetrievalParams(
+            namespaces=namespaces,
+            per_namespace_top_k=eff_per_ns,
+            candidate_top_k=eff_cand_k,
+            top_k=eff_top_k,
+        )
         initial_state: AgentGraphState = {
             "original_question": normalized_question,
             "active_query": normalized_question,
@@ -637,32 +760,82 @@ class AgenticRAGService:
         }
 
         request_id = uuid.uuid4().hex[:12]
+        param_token = _REQUEST_PARAMS.set(params)
         try:
-            with self._observability.trace_stage(
-                "agentic_rag",
-                request_id=request_id,
-                system="system_c_agentic",
-            ) as span_state:
+            with (
+                bind_telemetry(tracker),
+                self._observability.trace_stage(
+                    "agentic_rag",
+                    request_id=request_id,
+                    system="system_c_agentic",
+                ) as span_state,
+            ):
                 final_state: AgentGraphState = self._graph.invoke(
                     initial_state,
                     config={"recursion_limit": _LANGGRAPH_RECURSION_LIMIT},
                 )
                 span_state["status"] = final_state.get("answer_status") or "unknown"
                 span_state["llm_calls_used"] = self._gateway.calls_used
+
+                tracker.enter_operation("result_validation")
+                status = final_state["answer_status"]
+                answer_text = final_state["answer_text"]
+                term_reason = final_state["termination_reason"]
+                if status is None or not answer_text or not term_reason:
+                    raise AgentExecutionError(
+                        "Agent graph terminated without valid output"
+                    )
+
+                total_ms = round(max(0.0, self._clock() - start_time) * 1000.0, 2)
+                result = AgenticRAGResult(
+                    question=normalized_question,
+                    status=status,
+                    answer_text=answer_text,
+                    citations=final_state["citations"],
+                    used_citation_ids=final_state["used_citation_ids"],
+                    namespaces_queried=final_state["namespaces_queried"],
+                    per_namespace_counts=final_state["per_namespace_counts"],
+                    retrieved_chunks=len(final_state["reranked_chunks"]),
+                    omitted_context_chunks=final_state["omitted_context_chunks"],
+                    retrieval_latency_ms=final_state["retrieval_latency_ms"],
+                    rerank_latency_ms=final_state["rerank_latency_ms"],
+                    generation_latency_ms=final_state["generation_latency_ms"],
+                    total_latency_ms=total_ms,
+                    model=final_state["model"],
+                    provider=final_state["provider"],
+                    token_usage=final_state["token_usage"],
+                    llm_calls_used=self._gateway.calls_used,
+                    retrieved_chunk_records=final_state["reranked_chunks"],
+                    supplied_context_text=final_state["supplied_context_text"],
+                    nodes_visited=final_state["nodes_visited"],
+                    query_rewrite_count=final_state["query_rewrite_count"],
+                    retrieval_attempt_count=final_state["retrieval_attempt_count"],
+                    assessment_outcomes=final_state["assessment_outcomes"],
+                    guardrail_decisions=final_state["guardrail_decisions"],
+                    termination_reason=term_reason,
+                    stage_latencies_ms=final_state["stage_latencies_ms"],
+                )
+                tracker.complete_operation("result_validation")
+        except Exception:
+            try:
+                tracker.mark_failed()
+            except Exception as tel_exc:
+                logger.warning(
+                    "telemetry_mark_failed_error",
+                    error_class=type(tel_exc).__name__,
+                )
+            raise
         finally:
-            self._last_partial_telemetry = BaselinePartialTelemetry(
-                retrieval_result=self._active_retrieval_result,
-                rerank_latency_ms=self._active_rerank_ms,
-                llm_calls_attempted=self._gateway.calls_used,
-            )
+            _REQUEST_PARAMS.reset(param_token)
+            try:
+                tracker.sync_gateway_counters(self._gateway)
+                self._last_partial_telemetry = tracker.snapshot()
+            except Exception as tel_exc:
+                logger.warning(
+                    "telemetry_finalization_failed",
+                    error_class=type(tel_exc).__name__,
+                )
 
-        status = final_state["answer_status"]
-        answer_text = final_state["answer_text"]
-        term_reason = final_state["termination_reason"]
-        if status is None or not answer_text or not term_reason:
-            raise AgentExecutionError("Agent graph terminated without valid output")
-
-        total_ms = round(max(0.0, self._clock() - start_time) * 1000.0, 2)
         logger.info(
             "agentic_rag_completed",
             status=status,
@@ -672,32 +845,4 @@ class AgenticRAGService:
             llm_calls_used=self._gateway.calls_used,
             total_latency_ms=total_ms,
         )
-
-        return AgenticRAGResult(
-            question=normalized_question,
-            status=status,
-            answer_text=answer_text,
-            citations=final_state["citations"],
-            used_citation_ids=final_state["used_citation_ids"],
-            namespaces_queried=final_state["namespaces_queried"],
-            per_namespace_counts=final_state["per_namespace_counts"],
-            retrieved_chunks=len(final_state["reranked_chunks"]),
-            omitted_context_chunks=final_state["omitted_context_chunks"],
-            retrieval_latency_ms=final_state["retrieval_latency_ms"],
-            rerank_latency_ms=final_state["rerank_latency_ms"],
-            generation_latency_ms=final_state["generation_latency_ms"],
-            total_latency_ms=total_ms,
-            model=final_state["model"],
-            provider=final_state["provider"],
-            token_usage=final_state["token_usage"],
-            llm_calls_used=self._gateway.calls_used,
-            retrieved_chunk_records=final_state["reranked_chunks"],
-            supplied_context_text=final_state["supplied_context_text"],
-            nodes_visited=final_state["nodes_visited"],
-            query_rewrite_count=final_state["query_rewrite_count"],
-            retrieval_attempt_count=final_state["retrieval_attempt_count"],
-            assessment_outcomes=final_state["assessment_outcomes"],
-            guardrail_decisions=final_state["guardrail_decisions"],
-            termination_reason=term_reason,
-            stage_latencies_ms=final_state["stage_latencies_ms"],
-        )
+        return result

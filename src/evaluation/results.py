@@ -56,7 +56,7 @@ class EvaluatedChunkRecord(BaseModel):
     score: float
     rerank_score: float | None = None
     text: str = Field(min_length=1)
-    supplied_to_llm: bool
+    supplied_to_llm: bool | None = None
 
 
 class SystemEvaluationOutput(BaseModel):
@@ -121,10 +121,19 @@ class QuestionEvaluationRecord(BaseModel):
     provider: str | None = None
     model: str | None = None
     token_usage: TokenUsage | None = None
+    token_accounting_status: str | None = None
+    llm_calls_missing_usage: int | None = Field(default=None, ge=0)
     llm_calls_used: int | None = Field(default=None, ge=0)
+    physical_attempts: int | None = Field(default=None, ge=0)
     nodes_visited: tuple[str, ...] = ()
+    nodes_completed: tuple[str, ...] = ()
+    failed_stage: str | None = None
+    failed_stage_latency_ms: float | None = Field(default=None, ge=0.0)
+    quarantined_chunk_ids: tuple[str, ...] = ()
     query_rewrite_count: int | None = Field(default=None, ge=0)
+    query_rewrites_started: int | None = Field(default=None, ge=0)
     retrieval_attempt_count: int | None = Field(default=None, ge=0)
+    retrieval_attempts_started: int | None = Field(default=None, ge=0)
     assessment_outcomes: tuple[str, ...] = ()
     termination_reason: str | None = None
     stage_latencies_ms: dict[str, float] | None = None

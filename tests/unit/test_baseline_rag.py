@@ -161,7 +161,14 @@ def test_baseline_rag_empty_retrieval_and_error_paths() -> None:
         ).ask("Will fail?")
 
     # Shared deadline exhaustion after retrieval prevents generation.
-    ticks = iter([100.0, 120.0])
+    ticks = [100.0, 120.0]
+    tick_idx = 0
+
+    def _step_clock() -> float:
+        nonlocal tick_idx
+        val = ticks[min(tick_idx, len(ticks) - 1)]
+        tick_idx += 1
+        return val
 
     class _SlowRetriever:
         def retrieve(self, query: str, **kwargs: Any) -> RetrievalResult:
@@ -180,7 +187,7 @@ def test_baseline_rag_empty_retrieval_and_error_paths() -> None:
             settings,
             retriever=_SlowRetriever(),  # type: ignore[arg-type]
             gateway_client=gw,
-            clock=lambda: next(ticks),
+            clock=_step_clock,
         ).ask("Timed out?", timeout_seconds=10.0)
 
     # Invalid citation in LLM output raises AnswerGenerationError.

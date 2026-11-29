@@ -590,6 +590,18 @@ def render_markdown_summary(
             f"budget_exhausted={semantic_report.budget_exhausted}, "
             f"rate_limit_halted={semantic_report.rate_limit_halted}"
         )
+    incomplete_tok_records = sum(
+        1
+        for r in run_result.records
+        if getattr(r, "token_accounting_status", None) in ("partial", "unknown")
+    )
+    if incomplete_tok_records > 0:
+        lines.append(
+            "- **Partial Token Accounting:** "
+            f"{incomplete_tok_records} record(s) had missing usage fields or "
+            "failed calls that may have consumed unreported upstream tokens; "
+            "reported token totals reflect observed usage only."
+        )
     lines.extend(
         [
             (
