@@ -247,6 +247,7 @@ class BaselineSystemAdapter:
         service: BaselineRAGService | None = None,
         allow_live_api: bool = False,
     ) -> None:
+        self._owns_service = service is None
         self._service = service or BaselineRAGService(
             settings,
             allow_live_api=allow_live_api,
@@ -260,6 +261,13 @@ class BaselineSystemAdapter:
     def consume_last_partial_telemetry(self) -> PartialEvaluationTelemetry | None:
         """Extract typed partial telemetry after a failed ask() call."""
         return _extract_partial_telemetry(self._service)
+
+    def close(self) -> None:
+        """Close owned service gateway resources."""
+        if self._owns_service:
+            close_fn = getattr(self._service, "close", None)
+            if callable(close_fn):
+                close_fn()
 
 
 class FlashRankSystemAdapter:
@@ -275,6 +283,7 @@ class FlashRankSystemAdapter:
         allow_live_api: bool = False,
         allow_reranker_download: bool = False,
     ) -> None:
+        self._owns_service = service is None
         self._service = service or FlashRankRAGService(
             settings,
             allow_live_api=allow_live_api,
@@ -289,6 +298,13 @@ class FlashRankSystemAdapter:
     def consume_last_partial_telemetry(self) -> PartialEvaluationTelemetry | None:
         """Extract typed partial telemetry after a failed ask() call."""
         return _extract_partial_telemetry(self._service)
+
+    def close(self) -> None:
+        """Close owned service gateway resources."""
+        if self._owns_service:
+            close_fn = getattr(self._service, "close", None)
+            if callable(close_fn):
+                close_fn()
 
 
 def _map_agentic_result(result: AgenticRAGResult) -> SystemEvaluationOutput:
@@ -334,6 +350,7 @@ class AgenticSystemAdapter:
         allow_live_api: bool = False,
         allow_reranker_download: bool = False,
     ) -> None:
+        self._owns_service = service is None
         self._service = service or AgenticRAGService(
             settings,
             allow_live_api=allow_live_api,
@@ -348,6 +365,13 @@ class AgenticSystemAdapter:
     def consume_last_partial_telemetry(self) -> PartialEvaluationTelemetry | None:
         """Extract typed partial telemetry after a failed ask() call."""
         return _extract_partial_telemetry(self._service)
+
+    def close(self) -> None:
+        """Close owned service gateway resources."""
+        if self._owns_service:
+            close_fn = getattr(self._service, "close", None)
+            if callable(close_fn):
+                close_fn()
 
 
 def _classify_exception(

@@ -15,11 +15,13 @@ class GatewayError(Exception):
         http_status: int | None = None,
         failure_stage: str | None = None,
         validation_category: str | None = None,
+        retryable: bool = False,
     ) -> None:
         super().__init__(message)
         self.http_status = http_status
         self.failure_stage = failure_stage
         self.validation_category = validation_category
+        self.retryable = retryable
 
 
 class GatewayAuthError(GatewayError):
@@ -65,3 +67,5 @@ class GatewayResponse(BaseModel):
     cache_hit: bool = False
     physical_attempts: int = Field(default=1, ge=0)
     retry_count: int = Field(default=0, ge=0)
+    fallback_used: bool = False
+    backoff_latency_ms: float = Field(default=0.0, ge=0.0)

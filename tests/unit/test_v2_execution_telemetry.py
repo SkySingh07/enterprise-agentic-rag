@@ -999,8 +999,8 @@ def test_baseline_portkey_physical_attempts_and_isolation() -> None:
         def _create(self, **kwargs: Any) -> Any:
             self.calls += 1
             if self.calls == 1:
-                err = RuntimeError("429")
-                err.status_code = 429  # type: ignore[attr-defined]
+                err = RuntimeError("503")
+                err.status_code = 503  # type: ignore[attr-defined]
                 raise err
             return type(
                 "_Resp",

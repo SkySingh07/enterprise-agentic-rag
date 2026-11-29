@@ -140,6 +140,7 @@ class AgenticRAGService:
             allow_download=allow_reranker_download,
             clock=clock,
         )
+        self._owns_gateway = gateway_client is None
         self._gateway = gateway_client or build_gateway_client(
             settings,
             allow_live_api=allow_live_api,
@@ -157,6 +158,13 @@ class AgenticRAGService:
         )
         self._last_partial_telemetry: ExecutionTelemetrySnapshot | None = None
         self._graph = self._compile_graph()
+
+    def close(self) -> None:
+        """Close owned gateway transport resources; never close injected ones."""
+        if self._owns_gateway:
+            close_fn = getattr(self._gateway, "close", None)
+            if callable(close_fn):
+                close_fn()
 
     def consume_last_partial_telemetry(self) -> ExecutionTelemetrySnapshot | None:
         """Return and clear partial telemetry from the most recent ask() call."""
@@ -188,6 +196,9 @@ class AgenticRAGService:
                 model=resp.model,
                 provider=resp.provider,
                 cache_hit=bool(getattr(resp, "cache_hit", False)),
+                retry_count=getattr(resp, "retry_count", 0),
+                fallback_used=getattr(resp, "fallback_used", False),
+                backoff_latency_ms=getattr(resp, "backoff_latency_ms", 0.0),
             )
         return resp
 

@@ -66,6 +66,7 @@ class BaselineRAGService:
                 clock=clock,
             )
 
+        self._owns_gateway = gateway_client is None
         self._gateway = gateway_client or build_gateway_client(
             settings,
             allow_live_api=allow_live_api,
@@ -78,6 +79,13 @@ class BaselineRAGService:
             clock=clock,
         )
         self._last_partial_telemetry: ExecutionTelemetrySnapshot | None = None
+
+    def close(self) -> None:
+        """Close owned gateway transport resources; never close injected ones."""
+        if self._owns_gateway:
+            close_fn = getattr(self._gateway, "close", None)
+            if callable(close_fn):
+                close_fn()
 
     def consume_last_partial_telemetry(self) -> ExecutionTelemetrySnapshot | None:
         """Return and clear partial telemetry from the most recent ask() call."""
@@ -116,7 +124,7 @@ class BaselineRAGService:
 
         try:
             with bind_telemetry(tracker):
-                tracker.mark_retrieval_started()
+                tracker.mark_retrieval_started(start_time=start_time)
                 retrieval_result = self._retriever.retrieve(
                     normalized_question,
                     namespaces=namespaces,
@@ -126,13 +134,14 @@ class BaselineRAGService:
                 )
                 tracker.mark_retrieval_completed(retrieval_result)
 
-                if self._clock() > deadline:
-                    tracker.mark_generation_started()
+                now = self._clock()
+                if now > deadline:
+                    tracker.mark_generation_started(start_time=now)
                     raise GatewayTimeoutError(
                         "Request deadline exceeded after retrieval before generation"
                     )
 
-                tracker.mark_generation_started()
+                tracker.mark_generation_started(start_time=now)
                 answer_result = self._generator.generate(
                     retrieval_result,
                     deadline=deadline,

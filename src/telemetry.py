@@ -111,6 +111,7 @@ class ExecutionTelemetrySnapshot(BaseModel):
     retrieval_latency_ms: float | None = Field(default=None, ge=0.0)
     rerank_latency_ms: float | None = Field(default=None, ge=0.0)
     generation_latency_ms: float | None = Field(default=None, ge=0.0)
+    backoff_latency_ms: float | None = Field(default=None, ge=0.0)
     total_latency_ms: float | None = Field(default=None, ge=0.0)
 
     assessment_outcomes: tuple[str, ...] = ()
@@ -121,6 +122,9 @@ class ExecutionTelemetrySnapshot(BaseModel):
     llm_calls_unreported_possible: int = Field(default=0, ge=0)
     llm_calls_attempted: int | None = Field(default=None, ge=0)
     physical_attempts: int | None = Field(default=None, ge=0)
+    retry_count: int | None = Field(default=None, ge=0)
+    fallback_count: int | None = Field(default=None, ge=0)
+    cache_hits: int | None = Field(default=None, ge=0)
     model: str | None = None
     provider: str | None = None
     termination_reason: str | None = None
@@ -202,6 +206,7 @@ class ExecutionTelemetryTracker:
         self._retrieval_latency_ms: float | None = None
         self._rerank_latency_ms: float | None = None
         self._generation_latency_ms: float | None = None
+        self._backoff_latency_ms: float | None = None
         self._assessment_outcomes: list[str] = []
 
         self._token_usage: TokenUsage | None = None
@@ -211,6 +216,9 @@ class ExecutionTelemetryTracker:
         self._llm_calls_unreported_possible: int = 0
         self._llm_calls_attempted: int | None = None
         self._physical_attempts: int | None = None
+        self._retry_count: int | None = None
+        self._fallback_count: int | None = None
+        self._cache_hits: int | None = None
         self._model: str | None = None
         self._provider: str | None = None
         self._termination_reason: str | None = None
@@ -225,13 +233,12 @@ class ExecutionTelemetryTracker:
         node_name: str,
         duration_ms: float | None = None,
     ) -> None:
-        now = self._clock()
         if (
             duration_ms is None
             and self._active_node == node_name
             and self._active_node_start is not None
         ):
-            duration_ms = max(0.0, now - self._active_node_start) * 1000.0
+            duration_ms = max(0.0, self._clock() - self._active_node_start) * 1000.0
         if duration_ms is not None:
             prev = self._node_latencies_ms.get(node_name, 0.0)
             self._node_latencies_ms[node_name] = round(prev + max(0.0, duration_ms), 2)
@@ -240,22 +247,25 @@ class ExecutionTelemetryTracker:
             self._active_node = None
             self._active_node_start = None
 
-    def enter_operation(self, op_name: str) -> None:
+    def enter_operation(self, op_name: str, *, start_time: float | None = None) -> None:
         self._active_operation = op_name
-        self._active_operation_start = self._clock()
+        self._active_operation_start = (
+            start_time if start_time is not None else self._clock()
+        )
 
     def complete_operation(
         self,
         op_name: str,
         duration_ms: float | None = None,
     ) -> None:
-        now = self._clock()
         if (
             duration_ms is None
             and self._active_operation == op_name
             and self._active_operation_start is not None
         ):
-            duration_ms = max(0.0, now - self._active_operation_start) * 1000.0
+            duration_ms = (
+                max(0.0, self._clock() - self._active_operation_start) * 1000.0
+            )
         if duration_ms is not None:
             prev = self._operation_latencies_ms.get(op_name, 0.0)
             self._operation_latencies_ms[op_name] = round(
@@ -265,8 +275,8 @@ class ExecutionTelemetryTracker:
             self._active_operation = None
             self._active_operation_start = None
 
-    def mark_retrieval_started(self) -> None:
-        self.enter_operation("retrieval")
+    def mark_retrieval_started(self, *, start_time: float | None = None) -> None:
+        self.enter_operation("retrieval", start_time=start_time)
         self._retrieval_attempts_started += 1
 
     def mark_retrieval_completed(self, result: RetrievalResult) -> None:
@@ -333,8 +343,8 @@ class ExecutionTelemetryTracker:
         self._context_prepared = True
         self._prepared_context_chunk_ids = tuple(chunk_ids)
 
-    def mark_generation_started(self) -> None:
-        self.enter_operation("generation")
+    def mark_generation_started(self, *, start_time: float | None = None) -> None:
+        self.enter_operation("generation", start_time=start_time)
 
     def mark_generation_invoked(self) -> None:
         self._generation_invoked = True
@@ -402,8 +412,17 @@ class ExecutionTelemetryTracker:
         model: str | None = None,
         provider: str | None = None,
         cache_hit: bool = False,
+        retry_count: int = 0,
+        fallback_used: bool = False,
+        backoff_latency_ms: float = 0.0,
     ) -> None:
+        if backoff_latency_ms > 0.0:
+            prev_b = self._backoff_latency_ms or 0.0
+            self._backoff_latency_ms = round(prev_b + backoff_latency_ms, 2)
         if not cache_hit:
+            failed_before_success = retry_count + (1 if fallback_used else 0)
+            if failed_before_success > 0:
+                self._llm_calls_unreported_possible += failed_before_success
             if _has_complete_token_fields(token_usage):
                 self._llm_calls_with_usage += 1
                 self._token_usage = sum_optional_token_usage(
@@ -441,6 +460,19 @@ class ExecutionTelemetryTracker:
         phys = getattr(gateway, "physical_attempts", None)
         if isinstance(phys, int) and not isinstance(phys, bool) and phys >= 0:
             self._physical_attempts = phys
+        retries = getattr(gateway, "retry_count", None)
+        if isinstance(retries, int) and not isinstance(retries, bool) and retries >= 0:
+            self._retry_count = retries
+        fallbacks = getattr(gateway, "fallback_count", None)
+        if (
+            isinstance(fallbacks, int)
+            and not isinstance(fallbacks, bool)
+            and fallbacks >= 0
+        ):
+            self._fallback_count = fallbacks
+        hits = getattr(gateway, "cache_hits", None)
+        if isinstance(hits, int) and not isinstance(hits, bool) and hits >= 0:
+            self._cache_hits = hits
 
     def mark_failed(self, stage: str | None = None) -> None:
         now = self._clock()
@@ -552,6 +584,7 @@ class ExecutionTelemetryTracker:
             retrieval_latency_ms=self._retrieval_latency_ms,
             rerank_latency_ms=self._rerank_latency_ms,
             generation_latency_ms=self._generation_latency_ms,
+            backoff_latency_ms=self._backoff_latency_ms,
             total_latency_ms=total_ms,
             assessment_outcomes=tuple(self._assessment_outcomes),
             token_usage=self._token_usage,
@@ -561,6 +594,9 @@ class ExecutionTelemetryTracker:
             llm_calls_unreported_possible=self._llm_calls_unreported_possible,
             llm_calls_attempted=self._llm_calls_attempted,
             physical_attempts=self._physical_attempts,
+            retry_count=self._retry_count,
+            fallback_count=self._fallback_count,
+            cache_hits=self._cache_hits,
             model=self._model,
             provider=self._provider,
             termination_reason=self._termination_reason,

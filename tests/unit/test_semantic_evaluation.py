@@ -798,9 +798,12 @@ def test_safe_diagnostics_concurrent_cancellation_and_judge_accounting() -> None
                 return SimpleNamespace(status_code=503, json=lambda: {})
             return _CountingOkHttp.post(url, **kwargs)
 
+    no_retry_settings = settings.model_copy(update={"portkey_max_retries": 0})
     mixed_gw = BudgetedEvalGateway(
-        settings,
-        gateway_client=DirectGeminiGatewayClient(settings, http_client=_MixedHttp()),
+        no_retry_settings,
+        gateway_client=DirectGeminiGatewayClient(
+            no_retry_settings, http_client=_MixedHttp()
+        ),
     )
 
     class _OneFailRagas(RagasMetricRunner):
@@ -844,3 +847,79 @@ def test_safe_diagnostics_concurrent_cancellation_and_judge_accounting() -> None
     assert rep.total_llm_calls == 2
     assert q1["judge_answer_correctness"].llm_calls == 1
     assert q1["judge_answer_completeness"].llm_calls == 1
+
+
+def test_budgeted_eval_gateway_retry_accounting_pacing_and_tokens() -> None:
+    """BudgetedEvalGateway accounts 1 logical call, physical retries, and tokens."""
+    now = [100.0]
+    sleeps: list[float] = []
+
+    def _clock() -> float:
+        return now[0]
+
+    def _sleep(sec: float) -> None:
+        sleeps.append(sec)
+        now[0] += sec
+
+    retry_settings = Settings(
+        _env_file=None,
+        portkey_max_retries=1,
+        portkey_retry_base_delay_seconds=0.0,
+        eval_requests_per_minute=12.0,
+    )
+
+    class _Http503Then200:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def post(self, *args: Any, **kwargs: Any) -> Any:
+            self.calls += 1
+            if self.calls == 1:
+                return SimpleNamespace(
+                    status_code=503, headers={}, text="", json=lambda: {}
+                )
+            return SimpleNamespace(
+                status_code=200,
+                headers={},
+                text="",
+                json=lambda: {
+                    "model": "gemini-3.1-flash-lite",
+                    "choices": [{"message": {"content": "OK"}}],
+                    "usage": {
+                        "prompt_tokens": 12,
+                        "completion_tokens": 3,
+                        "total_tokens": 15,
+                    },
+                },
+            )
+
+    underlying = DirectGeminiGatewayClient(
+        retry_settings,
+        http_client=_Http503Then200(),
+        clock=_clock,
+        sleep_fn=_sleep,
+    )
+    gw = BudgetedEvalGateway(
+        retry_settings,
+        gateway_client=underlying,
+        clock=_clock,
+        sleep_fn=_sleep,
+    )
+    gw.start_run(run_deadline=200.0)
+    gw.start_question()
+    gw.begin_metric_scope(metric_deadline=200.0)
+    resp = gw.invoke(messages=[{"role": "user", "content": "score"}])
+    scope_calls, scope_tokens = gw.end_metric_scope()
+    att, succ, rej = gw.consume_scope_call_stats()
+
+    assert resp.content == "OK"
+    assert gw.run_calls_used == 1
+    assert scope_calls == 1
+    assert (att, succ, rej) == (1, 1, 0)
+    assert underlying.calls_used == 1
+    assert underlying.physical_attempts == 2
+    assert underlying.retry_count == 1
+    assert scope_tokens is not None and scope_tokens.total_tokens == 15
+    assert gw.total_token_usage is not None
+    assert gw.total_token_usage.total_tokens == 15
+    assert sleeps == []

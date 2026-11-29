@@ -71,6 +71,7 @@ class FlashRankRAGService:
             allow_download=allow_reranker_download,
             clock=clock,
         )
+        self._owns_gateway = gateway_client is None
         self._gateway = gateway_client or build_gateway_client(
             settings,
             allow_live_api=allow_live_api,
@@ -83,6 +84,13 @@ class FlashRankRAGService:
             clock=clock,
         )
         self._last_partial_telemetry: ExecutionTelemetrySnapshot | None = None
+
+    def close(self) -> None:
+        """Close owned gateway transport resources; never close injected ones."""
+        if self._owns_gateway:
+            close_fn = getattr(self._gateway, "close", None)
+            if callable(close_fn):
+                close_fn()
 
     def consume_last_partial_telemetry(self) -> ExecutionTelemetrySnapshot | None:
         """Return and clear partial telemetry from the most recent ask() call."""

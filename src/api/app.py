@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import ValidationError
 
@@ -19,6 +20,7 @@ from src.api.models import AskRequest, AskResponse, HealthResponse, ReadyRespons
 from src.baseline.models import BaselineError
 from src.baseline.naive_rag import BaselineRAGService
 from src.baseline.reranked_rag import FlashRankRAGService
+from src.gateway.client import build_gateway_client
 from src.gateway.models import (
     GatewayAuthError,
     GatewayBudgetError,
@@ -86,6 +88,13 @@ def create_app(
         application.state.tokenizer = None
         application.state.embedder = None
         application.state.reranker = None
+        application.state.http_client = (
+            httpx.Client(
+                limits=httpx.Limits(max_connections=20, max_keepalive_connections=10)
+            )
+            if eff_live and eff_settings.llm_gateway_backend == "direct_gemini"
+            else None
+        )
 
         if warm_up_on_startup and service_factory is None:
             tok, emb, rerank, w_ms = _warm_shared_models(eff_settings)
@@ -97,7 +106,13 @@ def create_app(
             logger.info("api_startup_warmup_completed", warmup_duration_ms=w_ms)
         elif not warm_up_on_startup:
             application.state.models_warmed = True
-        yield
+        try:
+            yield
+        finally:
+            http_client = getattr(application.state, "http_client", None)
+            if http_client is not None:
+                http_client.close()
+                application.state.http_client = None
 
     application = FastAPI(
         title="Enterprise Agentic RAG API",
@@ -133,6 +148,8 @@ def create_app(
         # Build request-scoped service reusing warmed immutable models so
         # concurrent requests never share mutable gateway budgets or graph state.
         factory = getattr(st, "service_factory", None)
+        svc: Any = None
+        req_gateway: Any = None
         try:
             if factory is not None:
                 svc = factory(payload.system, st.settings)
@@ -143,10 +160,16 @@ def create_app(
                     embedder=st.embedder,
                     allow_live_api=st.allow_live_api,
                 )
+                req_gateway = build_gateway_client(
+                    st.settings,
+                    allow_live_api=st.allow_live_api,
+                    http_client=getattr(st, "http_client", None),
+                )
                 if payload.system == "baseline":
                     svc = BaselineRAGService(
                         st.settings,
                         retriever=retriever,
+                        gateway_client=req_gateway,
                         allow_live_api=st.allow_live_api,
                     )
                 elif payload.system == "flashrank":
@@ -154,6 +177,7 @@ def create_app(
                         st.settings,
                         retriever=retriever,
                         reranker=st.reranker,
+                        gateway_client=req_gateway,
                         allow_live_api=st.allow_live_api,
                     )
                 else:
@@ -161,6 +185,7 @@ def create_app(
                         st.settings,
                         retriever=retriever,
                         reranker=st.reranker,
+                        gateway_client=req_gateway,
                         allow_live_api=st.allow_live_api,
                     )
 
@@ -222,6 +247,13 @@ def create_app(
                 status_code=502,
                 detail=f"RAG pipeline error ({type(exc).__name__}).",
             ) from None
+        finally:
+            if req_gateway is not None:
+                req_gateway.close()
+            elif svc is not None:
+                close_svc = getattr(svc, "close", None)
+                if callable(close_svc):
+                    close_svc()
 
         return AskResponse(
             request_id=request_id,

@@ -6,6 +6,7 @@ import argparse
 import math
 import sys
 from pathlib import Path
+from typing import Any
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
@@ -75,28 +76,39 @@ def run_ask_cli(
         return 0
 
     if system == "baseline":
-        service = service_cls(effective_settings, allow_live_api=True)
-        result = service.ask(
-            query,
-            per_namespace_top_k=effective_per_ns,
-            top_k=effective_top_k,
-        )
+        active_svc: Any = service_cls(effective_settings, allow_live_api=True)
+        try:
+            result = active_svc.ask(
+                query,
+                per_namespace_top_k=effective_per_ns,
+                top_k=effective_top_k,
+            )
+        finally:
+            close_fn = getattr(active_svc, "close", None)
+            if callable(close_fn):
+                close_fn()
     elif system == "flashrank":
         fr_service = FlashRankRAGService(effective_settings, allow_live_api=True)
-        result = fr_service.ask(
-            query,
-            per_namespace_top_k=effective_per_ns,
-            candidate_top_k=effective_cand_k,
-            top_k=effective_top_k,
-        )
+        try:
+            result = fr_service.ask(
+                query,
+                per_namespace_top_k=effective_per_ns,
+                candidate_top_k=effective_cand_k,
+                top_k=effective_top_k,
+            )
+        finally:
+            fr_service.close()
     else:
         ag_service = AgenticRAGService(effective_settings, allow_live_api=True)
-        result = ag_service.ask(
-            query,
-            per_namespace_top_k=effective_per_ns,
-            candidate_top_k=effective_cand_k,
-            top_k=effective_top_k,
-        )
+        try:
+            result = ag_service.ask(
+                query,
+                per_namespace_top_k=effective_per_ns,
+                candidate_top_k=effective_cand_k,
+                top_k=effective_top_k,
+            )
+        finally:
+            ag_service.close()
 
     print(f"Status: {result.status}")
     print(f"Answer:\n{result.answer_text}\n")

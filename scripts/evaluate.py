@@ -511,14 +511,19 @@ def run_evaluate_cli(
 
         shared_pacer = RequestPacer(effective_settings.eval_requests_per_minute)
 
-    run_result = runner.run(
-        selected_dataset,
-        system=eval_system,
-        dataset_sha256=dataset_sha256,
-        total_dataset_questions=len(full_dataset.questions),
-        pacer=shared_pacer,
-        allow_held_out_test=allow_held_out_test,
-    )
+    try:
+        run_result = runner.run(
+            selected_dataset,
+            system=eval_system,
+            dataset_sha256=dataset_sha256,
+            total_dataset_questions=len(full_dataset.questions),
+            pacer=shared_pacer,
+            allow_held_out_test=allow_held_out_test,
+        )
+    finally:
+        close_fn = getattr(eval_system, "close", None)
+        if callable(close_fn):
+            close_fn()
     det_report = evaluate_run(
         run_result,
         selected_dataset,

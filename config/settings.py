@@ -82,6 +82,14 @@ class Settings(BaseSettings):
             "Maximum logical LLM calls permitted for a single user query (1-8)."
         ),
     )
+    max_physical_attempts_per_query: int = Field(
+        default=16,
+        ge=1,
+        le=32,
+        description=(
+            "Maximum physical API attempts per query (initial + retries + fallback)."
+        ),
+    )
     max_retrieval_retries: int = Field(
         default=2,
         ge=0,
