@@ -49,12 +49,21 @@ def query_rag_api(
     api_url: str,
     query: str,
     system: str,
+    api_key: str | None = None,
     timeout_seconds: float = 35.0,
 ) -> dict[str, Any]:
     """Send a question to the FastAPI /ask endpoint."""
     url = f"{api_url.rstrip('/')}/ask"
+    resolved_key = (
+        api_key.strip()
+        if isinstance(api_key, str) and api_key.strip()
+        else os.environ.get("RAG_API_KEY", "").strip()
+    )
+    post_kwargs: dict[str, Any] = {"json": {"query": query, "system": system}}
+    if resolved_key:
+        post_kwargs["headers"] = {"X-API-Key": resolved_key}
     with httpx.Client(timeout=timeout_seconds) as client:
-        resp = client.post(url, json={"query": query, "system": system})
+        resp = client.post(url, **post_kwargs)
     if resp.status_code != 200:
         try:
             detail = resp.json().get("detail", resp.text)

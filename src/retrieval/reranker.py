@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from numbers import Real
@@ -61,34 +62,39 @@ class _FlashRankBackendAdapter:
         self._allow_download = allow_download
         self._ranker: Any = None
         self._rerank_request_cls: Any = None
+        self._lock = threading.Lock()
 
     def _ensure_loaded(self) -> None:
         if self._ranker is not None:
             return
+        with self._lock:
+            if self._ranker is not None:
+                return
 
-        model_dir = self._cache_dir / self._model_name
-        if not self._allow_download:
-            has_onnx = model_dir.is_dir() and any(model_dir.glob("*.onnx"))
-            if not has_onnx:
-                raise RerankerError(
-                    "FlashRank model is not cached locally and allow_download=False "
-                    f"(expected ONNX model under {model_dir})"
-                )
+            model_dir = self._cache_dir / self._model_name
+            if not self._allow_download:
+                has_onnx = model_dir.is_dir() and any(model_dir.glob("*.onnx"))
+                if not has_onnx:
+                    raise RerankerError(
+                        "FlashRank model is not cached locally and "
+                        "allow_download=False "
+                        f"(expected ONNX model under {model_dir})"
+                    )
 
-        try:
-            from flashrank import Ranker, RerankRequest
-        except ImportError as exc:
-            raise RerankerError("flashrank package is not installed") from exc
+            try:
+                from flashrank import Ranker, RerankRequest
+            except ImportError as exc:
+                raise RerankerError("flashrank package is not installed") from exc
 
-        if self._allow_download:
-            self._cache_dir.mkdir(parents=True, exist_ok=True)
+            if self._allow_download:
+                self._cache_dir.mkdir(parents=True, exist_ok=True)
 
-        self._ranker = Ranker(
-            model_name=self._model_name,
-            cache_dir=str(self._cache_dir),
-            max_length=self._max_length,
-        )
-        self._rerank_request_cls = RerankRequest
+            self._ranker = Ranker(
+                model_name=self._model_name,
+                cache_dir=str(self._cache_dir),
+                max_length=self._max_length,
+            )
+            self._rerank_request_cls = RerankRequest
 
     def warm_up(self) -> None:
         self._ensure_loaded()
@@ -117,6 +123,7 @@ class FlashRankReranker:
         self._cache_dir = Path(settings.reranker_cache_dir)
         self._allow_download = allow_download
         self._clock = clock
+        self._infer_lock = threading.Lock()
         self._backend: RerankBackend = ranker_backend or _FlashRankBackendAdapter(
             model_name=settings.reranker_model_name,
             cache_dir=self._cache_dir,
@@ -175,6 +182,15 @@ class FlashRankReranker:
             by_id[ch.vector_id] = (idx, ch)
             passages.append({"id": ch.vector_id, "text": ch.text})
 
+        acquired = (
+            self._infer_lock.acquire(timeout=max(0.001, deadline - self._clock()))
+            if deadline is not None
+            else self._infer_lock.acquire()
+        )
+        if not acquired:
+            raise RerankerError(
+                "Request deadline exceeded waiting for FlashRank reranker lock"
+            )
         try:
             raw_results = self._backend.rerank(normalized_query, passages)
         except RerankerError:
@@ -183,6 +199,8 @@ class FlashRankReranker:
             raise RerankerError(
                 f"FlashRank reranking failed ({type(exc).__name__})"
             ) from None
+        finally:
+            self._infer_lock.release()
 
         if deadline is not None and self._clock() > deadline:
             raise RerankerError("FlashRank reranking exceeded shared request deadline")

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from src.baseline.models import CitationReference
 from src.gateway.models import TokenUsage
@@ -23,6 +23,35 @@ class AskRequest(BaseModel):
     per_namespace_top_k: int | None = Field(default=None, ge=1, le=50)
     candidate_top_k: int | None = Field(default=None, ge=1, le=50)
     top_k: int | None = Field(default=None, ge=1, le=20)
+
+    @field_validator("query")
+    @classmethod
+    def _reject_blank_query(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("query must not be blank")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_retrieval_bounds(self) -> Self:
+        if (
+            self.candidate_top_k is not None
+            and self.top_k is not None
+            and self.candidate_top_k < self.top_k
+        ):
+            raise ValueError("candidate_top_k must be >= top_k")
+        if (
+            self.per_namespace_top_k is not None
+            and self.candidate_top_k is not None
+            and self.per_namespace_top_k < self.candidate_top_k
+        ):
+            raise ValueError("per_namespace_top_k must be >= candidate_top_k")
+        if (
+            self.per_namespace_top_k is not None
+            and self.top_k is not None
+            and self.per_namespace_top_k < self.top_k
+        ):
+            raise ValueError("per_namespace_top_k must be >= top_k")
+        return self
 
 
 class AskResponse(BaseModel):

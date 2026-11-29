@@ -30,7 +30,12 @@ from src.guardrails.models import GuardrailDecision
 
 def test_fastapi_health_ready_ask_all_systems_and_error_handling() -> None:
     """Verify /health, /ready, /ask for Systems A/B/C, default C, and errors."""
-    settings = Settings(_env_file=None)
+    settings = Settings(
+        _env_file=None,
+        api_rate_limit_global_rpm=60,
+        api_rate_limit_client_rpm=60,
+        api_max_concurrent_executions=4,
+    )
     calls: list[tuple[str, str]] = []
 
     class _FakeService:

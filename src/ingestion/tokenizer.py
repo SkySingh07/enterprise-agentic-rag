@@ -23,6 +23,7 @@ from __future__ import annotations
 import importlib.metadata
 import json
 import re
+import threading
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -258,6 +259,7 @@ class HuggingFaceFastTokenizer:
         self._verified_max_sequence_length = verified_max_sequence_length
         self._tokenizer: Any | None = None
         self._capabilities: TokenizerCapabilities | None = None
+        self._lock = threading.Lock()
 
     @staticmethod
     def _parse_sentence_bert_max_seq_length(config_path: Path) -> int:
@@ -562,13 +564,14 @@ class HuggingFaceFastTokenizer:
             raise TypeError("text must be a string")
         tok, _ = self._ensure_loaded()
         try:
-            encoded = tok(
-                text,
-                add_special_tokens=add_special_tokens,
-                truncation=False,
-                padding=False,
-                return_offsets_mapping=True,
-            )
+            with self._lock:
+                encoded = tok(
+                    text,
+                    add_special_tokens=add_special_tokens,
+                    truncation=False,
+                    padding=False,
+                    return_offsets_mapping=True,
+                )
             input_ids = encoded["input_ids"]
             offsets = encoded["offset_mapping"]
         except Exception:

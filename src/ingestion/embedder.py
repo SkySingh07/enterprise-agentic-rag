@@ -39,6 +39,7 @@ import importlib.metadata
 import json
 import math
 import os
+import threading
 import time
 from collections.abc import Sequence
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -600,6 +601,7 @@ class SentenceTransformerEmbedder:
         self._model: Any | None = None
         self._capabilities: EmbeddingCapabilities | None = None
         self._snapshot_dir: Path | None = None
+        self._lock = threading.Lock()
         self._default_reference_tokenizer: HuggingFaceFastTokenizer | None = None
         self.last_observed_output_dtype: str | None = None
 
@@ -1275,22 +1277,23 @@ class SentenceTransformerEmbedder:
             ) from None
 
         try:
-            model.eval()
-            with torch.inference_mode():
-                raw = model.encode(
-                    list(texts),
-                    prompt=None,
-                    prompt_name=None,
-                    batch_size=batch_size,
-                    show_progress_bar=False,
-                    output_value="sentence_embedding",
-                    precision="float32",
-                    convert_to_numpy=True,
-                    convert_to_tensor=False,
-                    device="cpu",
-                    normalize_embeddings=False,
-                    processing_kwargs=_verified_processing_kwargs_copy(),
-                )
+            with self._lock:
+                model.eval()
+                with torch.inference_mode():
+                    raw = model.encode(
+                        list(texts),
+                        prompt=None,
+                        prompt_name=None,
+                        batch_size=batch_size,
+                        show_progress_bar=False,
+                        output_value="sentence_embedding",
+                        precision="float32",
+                        convert_to_numpy=True,
+                        convert_to_tensor=False,
+                        device="cpu",
+                        normalize_embeddings=False,
+                        processing_kwargs=_verified_processing_kwargs_copy(),
+                    )
         except Exception:
             raise EmbeddingError("SentenceTransformer batch inference failed") from None
 

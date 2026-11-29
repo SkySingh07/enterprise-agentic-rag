@@ -355,6 +355,38 @@ class Settings(BaseSettings):
         default=False,
         description="Never transmit raw questions, prompts, or chunks by default.",
     )
+    api_auth_enabled: bool = Field(
+        default=False,
+        description="Require X-API-Key or Bearer authentication on /ask.",
+    )
+    api_auth_key: SecretStr | None = Field(
+        default=None,
+        description="Dedicated application API key (never reused for LLM/Pinecone).",
+    )
+    api_rate_limit_global_rpm: int = Field(
+        default=30,
+        ge=1,
+        le=600,
+        description="Single-process global API requests per minute limit.",
+    )
+    api_rate_limit_client_rpm: int = Field(
+        default=12,
+        ge=1,
+        le=600,
+        description="Single-process per-client API requests per minute limit.",
+    )
+    api_max_concurrent_executions: int = Field(
+        default=2,
+        ge=1,
+        le=16,
+        description="Maximum concurrent expensive RAG executions in API process.",
+    )
+    api_max_request_bytes: int = Field(
+        default=32_768,
+        ge=1024,
+        le=1_048_576,
+        description="Maximum HTTP request body size in bytes for /ask.",
+    )
     ingestion_parse_timeout_seconds: int = Field(
         default=180,
         ge=10,
@@ -490,6 +522,7 @@ class Settings(BaseSettings):
         "llama_cloud_api_key",
         "langchain_api_key",
         "logfire_token",
+        "api_auth_key",
         mode="before",
     )
     @classmethod
@@ -510,6 +543,16 @@ class Settings(BaseSettings):
             raise ValueError(
                 "debug mode cannot be enabled when app_env is 'production'"
             )
+        if self.api_auth_enabled:
+            auth_val = (
+                self.api_auth_key.get_secret_value().strip()
+                if self.api_auth_key is not None
+                else ""
+            )
+            if not auth_val:
+                raise ValueError(
+                    "api_auth_key must be non-empty when api_auth_enabled is True"
+                )
         if self.chunk_overlap_tokens >= self.chunk_size_tokens:
             raise ValueError(
                 "chunk_overlap_tokens must be strictly smaller than chunk_size_tokens"

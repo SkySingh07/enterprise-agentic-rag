@@ -11,12 +11,18 @@ from typing import Any
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from config.settings import Settings, get_settings
 from src.agent.graph import AgenticRAGService
 from src.agent.models import AgentExecutionError
 from src.api.models import AskRequest, AskResponse, HealthResponse, ReadyResponse
+from src.api.security import (
+    ConcurrencyAdmissionGate,
+    SlidingWindowRateLimiter,
+    verify_api_credentials,
+)
 from src.baseline.models import BaselineError
 from src.baseline.naive_rag import BaselineRAGService
 from src.baseline.reranked_rag import FlashRankRAGService
@@ -28,9 +34,10 @@ from src.gateway.models import (
     GatewayRateLimitError,
     GatewayTimeoutError,
 )
+from src.guardrails.models import GuardrailEngineError
 from src.ingestion.embedder import SentenceTransformerEmbedder
 from src.ingestion.tokenizer import HuggingFaceFastTokenizer
-from src.logging import configure_logging, get_logger
+from src.logging import configure_logging, get_logger, request_context
 from src.observability import ObservabilityManager
 from src.retrieval.models import RetrievalError
 from src.retrieval.reranker import FlashRankReranker
@@ -67,6 +74,7 @@ def create_app(
     allow_live_api: bool | None = None,
     warm_up_on_startup: bool = True,
     service_factory: Callable[[str, Settings], Any] | None = None,
+    rate_limit_clock: Callable[[], float] = time.monotonic,
 ) -> FastAPI:
     """Construct the FastAPI app with startup warm-up and request-scoped state."""
     eff_settings = settings or get_settings()
@@ -74,6 +82,26 @@ def create_app(
         allow_live_api
         if allow_live_api is not None
         else os.environ.get("API_ALLOW_LIVE_API", "false").lower() == "true"
+    )
+    if eff_live or eff_settings.app_env == "production":
+        auth_val = (
+            eff_settings.api_auth_key.get_secret_value().strip()
+            if eff_settings.api_auth_key is not None
+            else ""
+        )
+        if not eff_settings.api_auth_enabled or not auth_val:
+            raise ValueError(
+                "api_auth_enabled=True and a non-empty api_auth_key are "
+                "required when app_env='production' or allow_live_api=True"
+            )
+
+    rate_limiter = SlidingWindowRateLimiter(
+        global_rpm=eff_settings.api_rate_limit_global_rpm,
+        client_rpm=eff_settings.api_rate_limit_client_rpm,
+        clock=rate_limit_clock,
+    )
+    admission_gate = ConcurrencyAdmissionGate(
+        eff_settings.api_max_concurrent_executions
     )
 
     @asynccontextmanager
@@ -83,6 +111,8 @@ def create_app(
         application.state.settings = eff_settings
         application.state.allow_live_api = eff_live
         application.state.service_factory = service_factory
+        application.state.rate_limiter = rate_limiter
+        application.state.admission_gate = admission_gate
         application.state.models_warmed = False
         application.state.warmup_duration_ms = None
         application.state.tokenizer = None
@@ -119,6 +149,30 @@ def create_app(
         version="0.1.0",
         lifespan=lifespan,
     )
+    application.state.settings = eff_settings
+    application.state.allow_live_api = eff_live
+    application.state.service_factory = service_factory
+    application.state.rate_limiter = rate_limiter
+    application.state.admission_gate = admission_gate
+
+    @application.middleware("http")
+    async def enforce_request_size_limit(request: Request, call_next: Any) -> Any:
+        if request.method == "POST" and request.url.path == "/ask":
+            max_bytes = eff_settings.api_max_request_bytes
+            chunks: list[bytes] = []
+            total = 0
+            async for chunk in request.stream():
+                total += len(chunk)
+                if total > max_bytes:
+                    return JSONResponse(
+                        status_code=413,
+                        content={
+                            "detail": "Request payload exceeds maximum allowed size."
+                        },
+                    )
+                chunks.append(chunk)
+            request._body = b"".join(chunks)
+        return await call_next(request)
 
     @application.get("/health", response_model=HealthResponse)
     def health() -> HealthResponse:
@@ -143,6 +197,20 @@ def create_app(
     @application.post("/ask", response_model=AskResponse)
     def ask(payload: AskRequest, request: Request) -> AskResponse:
         st = request.app.state
+        client_id = verify_api_credentials(request, st.settings)
+        rl = st.rate_limiter.check_and_record(client_id)
+        if not rl.allowed:
+            raise HTTPException(
+                status_code=429,
+                detail="API rate limit exceeded; retry later.",
+                headers={"Retry-After": str(rl.retry_after_seconds)},
+            )
+        if not st.admission_gate.try_acquire():
+            raise HTTPException(
+                status_code=503,
+                detail="Server busy; concurrent execution limit reached.",
+            )
+
         request_id = uuid.uuid4().hex[:12]
 
         # Build request-scoped service reusing warmed immutable models so
@@ -151,57 +219,58 @@ def create_app(
         svc: Any = None
         req_gateway: Any = None
         try:
-            if factory is not None:
-                svc = factory(payload.system, st.settings)
-            else:
-                retriever = PineconeRetriever(
-                    st.settings,
-                    tokenizer=st.tokenizer,
-                    embedder=st.embedder,
-                    allow_live_api=st.allow_live_api,
-                )
-                req_gateway = build_gateway_client(
-                    st.settings,
-                    allow_live_api=st.allow_live_api,
-                    http_client=getattr(st, "http_client", None),
-                )
-                if payload.system == "baseline":
-                    svc = BaselineRAGService(
+            with request_context(request_id):
+                if factory is not None:
+                    svc = factory(payload.system, st.settings)
+                else:
+                    retriever = PineconeRetriever(
                         st.settings,
-                        retriever=retriever,
-                        gateway_client=req_gateway,
+                        tokenizer=st.tokenizer,
+                        embedder=st.embedder,
                         allow_live_api=st.allow_live_api,
                     )
-                elif payload.system == "flashrank":
-                    svc = FlashRankRAGService(
+                    req_gateway = build_gateway_client(
                         st.settings,
-                        retriever=retriever,
-                        reranker=st.reranker,
-                        gateway_client=req_gateway,
                         allow_live_api=st.allow_live_api,
+                        http_client=getattr(st, "http_client", None),
+                    )
+                    if payload.system == "baseline":
+                        svc = BaselineRAGService(
+                            st.settings,
+                            retriever=retriever,
+                            gateway_client=req_gateway,
+                            allow_live_api=st.allow_live_api,
+                        )
+                    elif payload.system == "flashrank":
+                        svc = FlashRankRAGService(
+                            st.settings,
+                            retriever=retriever,
+                            reranker=st.reranker,
+                            gateway_client=req_gateway,
+                            allow_live_api=st.allow_live_api,
+                        )
+                    else:
+                        svc = AgenticRAGService(
+                            st.settings,
+                            retriever=retriever,
+                            reranker=st.reranker,
+                            gateway_client=req_gateway,
+                            allow_live_api=st.allow_live_api,
+                        )
+
+                if payload.system == "baseline":
+                    res = svc.ask(
+                        payload.query,
+                        per_namespace_top_k=payload.per_namespace_top_k,
+                        top_k=payload.top_k,
                     )
                 else:
-                    svc = AgenticRAGService(
-                        st.settings,
-                        retriever=retriever,
-                        reranker=st.reranker,
-                        gateway_client=req_gateway,
-                        allow_live_api=st.allow_live_api,
+                    res = svc.ask(
+                        payload.query,
+                        per_namespace_top_k=payload.per_namespace_top_k,
+                        candidate_top_k=payload.candidate_top_k,
+                        top_k=payload.top_k,
                     )
-
-            if payload.system == "baseline":
-                res = svc.ask(
-                    payload.query,
-                    per_namespace_top_k=payload.per_namespace_top_k,
-                    top_k=payload.top_k,
-                )
-            else:
-                res = svc.ask(
-                    payload.query,
-                    per_namespace_top_k=payload.per_namespace_top_k,
-                    candidate_top_k=payload.candidate_top_k,
-                    top_k=payload.top_k,
-                )
         except ValidationError as exc:
             logger.warning(
                 "api_internal_validation_failed",
@@ -215,6 +284,11 @@ def create_app(
             ) from None
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
+        except GuardrailEngineError:
+            raise HTTPException(
+                status_code=503,
+                detail="Security guardrail engine unavailable.",
+            ) from None
         except GatewayAuthError:
             raise HTTPException(
                 status_code=503,
@@ -248,12 +322,15 @@ def create_app(
                 detail=f"RAG pipeline error ({type(exc).__name__}).",
             ) from None
         finally:
-            if req_gateway is not None:
-                req_gateway.close()
-            elif svc is not None:
-                close_svc = getattr(svc, "close", None)
-                if callable(close_svc):
-                    close_svc()
+            try:
+                if req_gateway is not None:
+                    req_gateway.close()
+                elif svc is not None:
+                    close_svc = getattr(svc, "close", None)
+                    if callable(close_svc):
+                        close_svc()
+            finally:
+                st.admission_gate.release()
 
         return AskResponse(
             request_id=request_id,
