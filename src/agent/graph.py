@@ -358,6 +358,7 @@ class AgenticRAGService:
             "retrieved_candidates": retrieval_res.chunks,
             "accumulated_candidates": merged,
             "reranked_chunks": safe_chunks,
+            "context_assessment": None,
             "retrieval_latency_ms": total_ret_ms,
             "rerank_latency_ms": total_rerank_ms,
             "namespaces_queried": retrieval_res.namespaces_queried,
@@ -414,31 +415,86 @@ class AgenticRAGService:
         )
         assessment = parse_structured_output(resp.content, ContextAssessmentOutput)
 
-        # Keep only valid chunk IDs returned by the grader; prioritize relevant ones.
+        # Validate grader-selected IDs strictly against current approved chunks.
         valid_ids = {ch.vector_id for ch in chunks}
-        rel_ids = {cid for cid in assessment.relevant_chunk_ids if cid in valid_ids}
-        filtered_chunks = tuple(ch for ch in chunks if ch.vector_id in rel_ids)
-        if not filtered_chunks:
-            filtered_chunks = chunks
+        dedup_ids = tuple(dict.fromkeys(assessment.relevant_chunk_ids))
+        unknown_ids = [cid for cid in dedup_ids if cid not in valid_ids]
 
-        if assessment.context_relevant and assessment.evidence_sufficient:
-            outcome_label = "relevant_sufficient"
-        elif assessment.context_relevant:
-            outcome_label = "relevant_insufficient"
+        if unknown_ids:
+            outcome_label = "invalid_chunk_selection"
+            selected_chunks: tuple[RetrievedChunk, ...] = ()
+            normalized_assessment = ContextAssessmentOutput(
+                relevant_chunk_ids=(),
+                context_relevant=False,
+                evidence_sufficient=False,
+                missing_information=(
+                    "Context grader referenced unknown or unavailable chunk IDs."
+                ),
+                rationale=assessment.rationale,
+            )
+        elif not assessment.context_relevant and assessment.evidence_sufficient:
+            outcome_label = "invalid_contradictory_assessment"
+            selected_chunks = ()
+            normalized_assessment = ContextAssessmentOutput(
+                relevant_chunk_ids=(),
+                context_relevant=False,
+                evidence_sufficient=False,
+                missing_information=(
+                    assessment.missing_information
+                    or "Context grader returned contradictory relevance and "
+                    "sufficiency flags."
+                ),
+                rationale=assessment.rationale,
+            )
+        elif (
+            assessment.context_relevant
+            and assessment.evidence_sufficient
+            and not dedup_ids
+        ):
+            outcome_label = "invalid_empty_selection"
+            selected_chunks = ()
+            normalized_assessment = ContextAssessmentOutput(
+                relevant_chunk_ids=(),
+                context_relevant=True,
+                evidence_sufficient=False,
+                missing_information=(
+                    assessment.missing_information
+                    or "No relevant chunk IDs were selected by the context grader."
+                ),
+                rationale=assessment.rationale,
+            )
         else:
-            outcome_label = "irrelevant_insufficient"
+            selected_set = set(dedup_ids)
+            selected_chunks = (
+                tuple(ch for ch in chunks if ch.vector_id in selected_set)
+                if assessment.context_relevant
+                else ()
+            )
+            normalized_assessment = ContextAssessmentOutput(
+                relevant_chunk_ids=dedup_ids if assessment.context_relevant else (),
+                context_relevant=assessment.context_relevant,
+                evidence_sufficient=assessment.evidence_sufficient,
+                missing_information=assessment.missing_information,
+                rationale=assessment.rationale,
+            )
+            if assessment.context_relevant and assessment.evidence_sufficient:
+                outcome_label = "relevant_sufficient"
+            elif assessment.context_relevant:
+                outcome_label = "relevant_insufficient"
+            else:
+                outcome_label = "irrelevant_insufficient"
 
         dur = round(max(0.0, self._clock() - t0) * 1000.0, 2)
         lat = dict(state["stage_latencies_ms"])
         lat["assess_context"] = round(lat.get("assess_context", 0.0) + dur, 2)
         if telemetry is not None:
-            telemetry.record_selected_context(filtered_chunks)
+            telemetry.record_selected_context(selected_chunks)
             telemetry.record_assessment_outcome(outcome_label)
             telemetry.complete_node("assess_context", dur)
         return {
             "nodes_visited": visited,
-            "context_assessment": assessment,
-            "reranked_chunks": filtered_chunks,
+            "context_assessment": normalized_assessment,
+            "reranked_chunks": selected_chunks,
             "logical_llm_calls_used": self._gateway.calls_used,
             "token_usage": _add_tokens(state["token_usage"], resp.token_usage),
             "model": resp.model,
@@ -511,6 +567,26 @@ class AgenticRAGService:
                 "answer_status": "insufficient_context",
                 "answer_text": _DEFAULT_INSUFFICIENT_TEXT,
                 "termination_reason": "budget_exhausted_before_generation",
+            }
+
+        assessment = state["context_assessment"]
+        if (
+            not state["reranked_chunks"]
+            or assessment is None
+            or not (assessment.context_relevant and assessment.evidence_sufficient)
+        ):
+            if telemetry is not None:
+                telemetry.mark_generation_skipped()
+                telemetry.set_termination_reason("invalid_generation_precondition")
+                telemetry.complete_node(
+                    "generate_answer",
+                    round(max(0.0, self._clock() - t0) * 1000.0, 2),
+                )
+            return {
+                "nodes_visited": visited,
+                "answer_status": "insufficient_context",
+                "answer_text": _DEFAULT_INSUFFICIENT_TEXT,
+                "termination_reason": "invalid_generation_precondition",
             }
 
         params = self._get_request_params()
@@ -597,7 +673,28 @@ class AgenticRAGService:
         visited = state["nodes_visited"] + ("terminate_safe",)
         status = state["answer_status"] or "insufficient_context"
         text = state["clarification_or_refusal_text"] or _DEFAULT_INSUFFICIENT_TEXT
-        reason = state["termination_reason"] or "insufficient_context"
+        reason = state["termination_reason"]
+        if not reason:
+            outcomes = state["assessment_outcomes"]
+            last_outcome = outcomes[-1] if outcomes else None
+            if last_outcome in (
+                "invalid_chunk_selection",
+                "invalid_empty_selection",
+                "invalid_contradictory_assessment",
+            ):
+                reason = "invalid_context_assessment"
+            elif last_outcome == "empty_retrieval" and any(
+                d.stage == "retrieval" and not d.allowed
+                for d in state["guardrail_decisions"]
+            ):
+                reason = "all_chunks_quarantined"
+            elif (
+                state["retrieval_attempt_count"]
+                >= 1 + self._settings.max_retrieval_retries
+            ):
+                reason = "retry_exhausted_insufficient_context"
+            else:
+                reason = "insufficient_context"
         if telemetry is not None:
             telemetry.mark_generation_skipped()
             telemetry.set_termination_reason(reason)
@@ -628,16 +725,36 @@ class AgenticRAGService:
             return "terminate_safe"
 
         remaining_calls = state["max_logical_llm_calls"] - self._gateway.calls_used
-        if assessment.context_relevant and assessment.evidence_sufficient:
-            if remaining_calls >= 1 and self._clock() <= state["deadline"]:
+        remaining_phys = getattr(self._gateway, "remaining_physical_attempts", None)
+        has_phys_1 = (
+            True
+            if not isinstance(remaining_phys, int) or isinstance(remaining_phys, bool)
+            else remaining_phys >= 1
+        )
+        if (
+            assessment.context_relevant
+            and assessment.evidence_sufficient
+            and bool(state["reranked_chunks"])
+        ):
+            if (
+                remaining_calls >= 1
+                and has_phys_1
+                and self._clock() <= state["deadline"]
+            ):
                 return "generate_answer"
             return "terminate_safe"
 
         max_total_attempts = 1 + self._settings.max_retrieval_retries
+        has_phys_3 = (
+            True
+            if not isinstance(remaining_phys, int) or isinstance(remaining_phys, bool)
+            else remaining_phys >= 3
+        )
         # Reserve at least 2 calls after rewrite (assess + generate) -> need >= 3 now.
         if (
             state["retrieval_attempt_count"] < max_total_attempts
             and remaining_calls >= 3
+            and has_phys_3
             and self._clock() <= state["deadline"]
         ):
             return "rewrite_query"

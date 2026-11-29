@@ -85,7 +85,7 @@ class ExecutionTelemetrySnapshot(BaseModel):
     reranked_chunks: tuple[RetrievedChunk, ...] = ()
     guardrail_approved_chunks: tuple[RetrievedChunk, ...] = ()
     quarantined_chunk_ids: tuple[str, ...] = ()
-    selected_context_chunks: tuple[RetrievedChunk, ...] = ()
+    selected_context_chunks: tuple[RetrievedChunk, ...] | None = None
 
     context_prepared: bool | None = None
     prepared_context_chunk_ids: tuple[str, ...] | None = None
@@ -173,7 +173,7 @@ class ExecutionTelemetryTracker:
         self._guardrail_approved_chunks: tuple[RetrievedChunk, ...] = ()
         self._retrieval_guardrail_ran: bool = False
         self._quarantined_chunk_ids: set[str] = set()
-        self._selected_context_chunks: tuple[RetrievedChunk, ...] = ()
+        self._selected_context_chunks: tuple[RetrievedChunk, ...] | None = None
 
         self._context_prepared: bool | None = None
         self._prepared_context_chunk_ids: tuple[str, ...] | None = None
