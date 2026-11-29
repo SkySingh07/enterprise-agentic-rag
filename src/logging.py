@@ -301,6 +301,14 @@ def request_context(request_id: str | None = None) -> Iterator[str]:
         yield resolved_id
 
 
+def get_current_request_id() -> str | None:
+    """Return the active request_id bound in structlog contextvars, if any."""
+    val = structlog.contextvars.get_contextvars().get("request_id")
+    if isinstance(val, str) and val.strip():
+        return val.strip()
+    return None
+
+
 def configure_logging(
     log_level: str = "INFO",
     stream: TextIO | None = None,

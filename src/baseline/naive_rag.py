@@ -18,6 +18,7 @@ from src.guardrails.service import GuardrailsService
 from src.ingestion.embedder import SentenceTransformerEmbedder
 from src.ingestion.tokenizer import HuggingFaceFastTokenizer
 from src.logging import get_logger
+from src.observability import ObservabilityManager
 from src.retrieval.models import RetrievalResult
 from src.retrieval.retriever import PineconeRetriever
 from src.telemetry import (
@@ -43,6 +44,7 @@ class BaselineRAGService:
         gateway_client: DirectGeminiGatewayClient | PortkeyGatewayClient | None = None,
         generator: BaselineGenerator | None = None,
         guardrails: GuardrailsService | None = None,
+        observability: ObservabilityManager | None = None,
         allow_live_api: bool = False,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -81,6 +83,7 @@ class BaselineRAGService:
             clock=clock,
         )
         self._guardrails = guardrails or GuardrailsService(settings)
+        self._observability = observability or ObservabilityManager(settings)
         self._last_partial_telemetry: ExecutionTelemetrySnapshot | None = None
 
     def close(self) -> None:
@@ -125,195 +128,220 @@ class BaselineRAGService:
         tracker = ExecutionTelemetryTracker(clock=self._clock, start_time=start_time)
         retrieval_result: RetrievalResult | None = None
 
-        try:
-            with bind_telemetry(tracker):
-                g_in_t0 = time.perf_counter()
-                tracker.enter_operation("input_guardrail", start_time=start_time)
-                in_decision = self._guardrails.check_input(normalized_question)
-                g_in_ms = round(max(0.0, time.perf_counter() - g_in_t0) * 1000.0, 2)
-                tracker.complete_operation("input_guardrail", g_in_ms)
-                tracker.record_guardrail_decision(in_decision, latency_ms=g_in_ms)
-                if not in_decision.allowed:
-                    tracker.mark_generation_skipped()
-                    tracker.set_termination_reason("guardrail_input_blocked")
-                    total_ms = round(max(0.0, self._clock() - start_time) * 1000.0, 2)
-                    return BaselineRAGResult(
-                        question=normalized_question,
-                        status="insufficient_context",
-                        answer_text="Request blocked by input security guardrail.",
-                        citations=(),
-                        used_citation_ids=(),
-                        namespaces_queried=(),
-                        per_namespace_counts={},
-                        retrieved_chunks=0,
-                        omitted_context_chunks=0,
-                        retrieval_latency_ms=0.0,
-                        generation_latency_ms=0.0,
-                        total_latency_ms=total_ms,
-                        model=self._settings.llm_model,
-                        provider=self._settings.llm_provider,
-                        llm_calls_used=0,
-                        retrieved_chunk_records=(),
-                        supplied_context_text="",
-                        guardrail_decisions=(in_decision,),
-                        termination_reason="guardrail_input_blocked",
-                    )
+        request_id = self._observability.resolve_request_id()
+        with self._observability.trace_stage(
+            "system_a_baseline",
+            request_id=request_id,
+            system="system_a_baseline",
+        ) as span_state:
+            try:
+                with bind_telemetry(tracker):
+                    g_in_t0 = time.perf_counter()
+                    tracker.enter_operation("input_guardrail", start_time=start_time)
+                    in_decision = self._guardrails.check_input(normalized_question)
+                    g_in_ms = round(max(0.0, time.perf_counter() - g_in_t0) * 1000.0, 2)
+                    tracker.complete_operation("input_guardrail", g_in_ms)
+                    tracker.record_guardrail_decision(in_decision, latency_ms=g_in_ms)
+                    if not in_decision.allowed:
+                        tracker.mark_generation_skipped()
+                        tracker.set_termination_reason("guardrail_input_blocked")
+                        total_ms = round(
+                            max(0.0, self._clock() - start_time) * 1000.0, 2
+                        )
+                        return BaselineRAGResult(
+                            question=normalized_question,
+                            status="insufficient_context",
+                            answer_text="Request blocked by input security guardrail.",
+                            citations=(),
+                            used_citation_ids=(),
+                            namespaces_queried=(),
+                            per_namespace_counts={},
+                            retrieved_chunks=0,
+                            omitted_context_chunks=0,
+                            retrieval_latency_ms=0.0,
+                            generation_latency_ms=0.0,
+                            total_latency_ms=total_ms,
+                            model=self._settings.llm_model,
+                            provider=self._settings.llm_provider,
+                            llm_calls_used=0,
+                            retrieved_chunk_records=(),
+                            supplied_context_text="",
+                            guardrail_decisions=(in_decision,),
+                            termination_reason="guardrail_input_blocked",
+                        )
 
-                tracker.mark_retrieval_started(start_time=start_time)
-                retrieval_result = self._retriever.retrieve(
-                    normalized_question,
-                    namespaces=namespaces,
-                    per_namespace_top_k=per_namespace_top_k,
-                    top_k=top_k,
-                    deadline=deadline,
-                )
-                tracker.mark_retrieval_completed(retrieval_result)
-
-                g_ret_t0 = time.perf_counter()
-                tracker.mark_retrieval_guardrail_started(start_time=start_time)
-                safe_chunks, ret_decision = self._guardrails.check_retrieval(
-                    retrieval_result.chunks
-                )
-                g_ret_ms = round(max(0.0, time.perf_counter() - g_ret_t0) * 1000.0, 2)
-                tracker.mark_retrieval_guardrail_completed(
-                    safe_chunks,
-                    ret_decision.quarantined_chunk_ids,
-                    duration_ms=g_ret_ms,
-                )
-                tracker.record_guardrail_decision(ret_decision, latency_ms=g_ret_ms)
-                if not safe_chunks:
-                    term_reason = (
-                        "all_chunks_quarantined"
-                        if ret_decision.quarantined_chunk_ids
-                        else "empty_retrieval"
+                    tracker.mark_retrieval_started(start_time=start_time)
+                    retrieval_result = self._retriever.retrieve(
+                        normalized_question,
+                        namespaces=namespaces,
+                        per_namespace_top_k=per_namespace_top_k,
+                        top_k=top_k,
+                        deadline=deadline,
                     )
-                    tracker.mark_generation_skipped()
-                    tracker.set_termination_reason(term_reason)
-                    total_ms = round(max(0.0, self._clock() - start_time) * 1000.0, 2)
-                    return BaselineRAGResult(
-                        question=normalized_question,
-                        status="insufficient_context",
-                        answer_text=(
-                            "Insufficient safe context was retrieved to answer "
-                            "this question."
-                        ),
-                        citations=(),
-                        used_citation_ids=(),
-                        namespaces_queried=retrieval_result.namespaces_queried,
-                        per_namespace_counts=retrieval_result.per_namespace_counts,
-                        retrieved_chunks=0,
-                        omitted_context_chunks=0,
-                        retrieval_latency_ms=retrieval_result.duration_ms,
-                        generation_latency_ms=0.0,
-                        total_latency_ms=total_ms,
-                        model=self._settings.llm_model,
-                        provider=self._settings.llm_provider,
-                        llm_calls_used=self._gateway.calls_used,
-                        retrieved_chunk_records=(),
-                        supplied_context_text="",
-                        guardrail_decisions=(in_decision, ret_decision),
-                        termination_reason=term_reason,
-                    )
+                    tracker.mark_retrieval_completed(retrieval_result)
 
-                safe_retrieval = retrieval_result.model_copy(
-                    update={"chunks": safe_chunks}
-                )
-                now = self._clock()
-                if now > deadline:
+                    g_ret_t0 = time.perf_counter()
+                    tracker.mark_retrieval_guardrail_started(start_time=start_time)
+                    safe_chunks, ret_decision = self._guardrails.check_retrieval(
+                        retrieval_result.chunks
+                    )
+                    g_ret_ms = round(
+                        max(0.0, time.perf_counter() - g_ret_t0) * 1000.0, 2
+                    )
+                    tracker.mark_retrieval_guardrail_completed(
+                        safe_chunks,
+                        ret_decision.quarantined_chunk_ids,
+                        duration_ms=g_ret_ms,
+                    )
+                    tracker.record_guardrail_decision(ret_decision, latency_ms=g_ret_ms)
+                    if not safe_chunks:
+                        term_reason = (
+                            "all_chunks_quarantined"
+                            if ret_decision.quarantined_chunk_ids
+                            else "empty_retrieval"
+                        )
+                        tracker.mark_generation_skipped()
+                        tracker.set_termination_reason(term_reason)
+                        total_ms = round(
+                            max(0.0, self._clock() - start_time) * 1000.0, 2
+                        )
+                        return BaselineRAGResult(
+                            question=normalized_question,
+                            status="insufficient_context",
+                            answer_text=(
+                                "Insufficient safe context was retrieved to answer "
+                                "this question."
+                            ),
+                            citations=(),
+                            used_citation_ids=(),
+                            namespaces_queried=retrieval_result.namespaces_queried,
+                            per_namespace_counts=retrieval_result.per_namespace_counts,
+                            retrieved_chunks=0,
+                            omitted_context_chunks=0,
+                            retrieval_latency_ms=retrieval_result.duration_ms,
+                            generation_latency_ms=0.0,
+                            total_latency_ms=total_ms,
+                            model=self._settings.llm_model,
+                            provider=self._settings.llm_provider,
+                            llm_calls_used=self._gateway.calls_used,
+                            retrieved_chunk_records=(),
+                            supplied_context_text="",
+                            guardrail_decisions=(in_decision, ret_decision),
+                            termination_reason=term_reason,
+                        )
+
+                    safe_retrieval = retrieval_result.model_copy(
+                        update={"chunks": safe_chunks}
+                    )
+                    now = self._clock()
+                    if now > deadline:
+                        tracker.mark_generation_started(start_time=now)
+                        raise GatewayTimeoutError(
+                            "Request deadline exceeded after retrieval "
+                            "before generation"
+                        )
+
                     tracker.mark_generation_started(start_time=now)
-                    raise GatewayTimeoutError(
-                        "Request deadline exceeded after retrieval before generation"
+                    answer_result = self._generator.generate(
+                        safe_retrieval,
+                        deadline=deadline,
                     )
+                    tracker.complete_operation("generation", answer_result.latency_ms)
 
-                tracker.mark_generation_started(start_time=now)
-                answer_result = self._generator.generate(
-                    safe_retrieval,
-                    deadline=deadline,
-                )
-                tracker.complete_operation("generation", answer_result.latency_ms)
+                    g_out_t0 = time.perf_counter()
+                    tracker.enter_operation("output_guardrail", start_time=now)
+                    out_decision = self._guardrails.check_output(
+                        answer_result.answer_text
+                    )
+                    g_out_ms = round(
+                        max(0.0, time.perf_counter() - g_out_t0) * 1000.0, 2
+                    )
+                    tracker.complete_operation("output_guardrail", g_out_ms)
+                    tracker.record_guardrail_decision(out_decision, latency_ms=g_out_ms)
+                    decisions = (in_decision, ret_decision, out_decision)
 
-                g_out_t0 = time.perf_counter()
-                tracker.enter_operation("output_guardrail", start_time=now)
-                out_decision = self._guardrails.check_output(answer_result.answer_text)
-                g_out_ms = round(max(0.0, time.perf_counter() - g_out_t0) * 1000.0, 2)
-                tracker.complete_operation("output_guardrail", g_out_ms)
-                tracker.record_guardrail_decision(out_decision, latency_ms=g_out_ms)
-                decisions = (in_decision, ret_decision, out_decision)
-
-                tracker.enter_operation("result_validation")
-                total_ms = round(max(0.0, self._clock() - start_time) * 1000.0, 2)
-                if not out_decision.allowed:
-                    tracker.set_termination_reason("guardrail_output_blocked")
-                    rag_result = BaselineRAGResult(
-                        question=normalized_question,
-                        status="insufficient_context",
-                        answer_text="Response blocked by output security guardrail.",
-                        citations=(),
-                        used_citation_ids=(),
-                        namespaces_queried=safe_retrieval.namespaces_queried,
-                        per_namespace_counts=safe_retrieval.per_namespace_counts,
-                        retrieved_chunks=len(safe_retrieval.chunks),
-                        omitted_context_chunks=answer_result.omitted_context_chunks,
-                        retrieval_latency_ms=safe_retrieval.duration_ms,
-                        generation_latency_ms=answer_result.latency_ms,
-                        total_latency_ms=total_ms,
-                        model=answer_result.model,
-                        provider=answer_result.provider,
-                        token_usage=answer_result.token_usage,
-                        llm_calls_used=self._gateway.calls_used,
-                        retrieved_chunk_records=safe_retrieval.chunks,
-                        supplied_context_text="",
-                        guardrail_decisions=decisions,
-                        termination_reason="guardrail_output_blocked",
+                    tracker.enter_operation("result_validation")
+                    total_ms = round(max(0.0, self._clock() - start_time) * 1000.0, 2)
+                    if not out_decision.allowed:
+                        tracker.set_termination_reason("guardrail_output_blocked")
+                        rag_result = BaselineRAGResult(
+                            question=normalized_question,
+                            status="insufficient_context",
+                            answer_text=(
+                                "Response blocked by output security guardrail."
+                            ),
+                            citations=(),
+                            used_citation_ids=(),
+                            namespaces_queried=safe_retrieval.namespaces_queried,
+                            per_namespace_counts=safe_retrieval.per_namespace_counts,
+                            retrieved_chunks=len(safe_retrieval.chunks),
+                            omitted_context_chunks=answer_result.omitted_context_chunks,
+                            retrieval_latency_ms=safe_retrieval.duration_ms,
+                            generation_latency_ms=answer_result.latency_ms,
+                            total_latency_ms=total_ms,
+                            model=answer_result.model,
+                            provider=answer_result.provider,
+                            token_usage=answer_result.token_usage,
+                            llm_calls_used=self._gateway.calls_used,
+                            retrieved_chunk_records=safe_retrieval.chunks,
+                            supplied_context_text="",
+                            guardrail_decisions=decisions,
+                            termination_reason="guardrail_output_blocked",
+                        )
+                    else:
+                        term_reason = (
+                            "answered"
+                            if answer_result.status == "answered"
+                            else "generator_insufficient_context"
+                        )
+                        tracker.set_termination_reason(term_reason)
+                        rag_result = BaselineRAGResult(
+                            question=normalized_question,
+                            status=answer_result.status,
+                            answer_text=answer_result.answer_text,
+                            citations=answer_result.citations,
+                            used_citation_ids=answer_result.used_citation_ids,
+                            namespaces_queried=safe_retrieval.namespaces_queried,
+                            per_namespace_counts=safe_retrieval.per_namespace_counts,
+                            retrieved_chunks=len(safe_retrieval.chunks),
+                            omitted_context_chunks=answer_result.omitted_context_chunks,
+                            retrieval_latency_ms=safe_retrieval.duration_ms,
+                            generation_latency_ms=answer_result.latency_ms,
+                            total_latency_ms=total_ms,
+                            model=answer_result.model,
+                            provider=answer_result.provider,
+                            token_usage=answer_result.token_usage,
+                            llm_calls_used=self._gateway.calls_used,
+                            retrieved_chunk_records=safe_retrieval.chunks,
+                            supplied_context_text=answer_result.supplied_context_text,
+                            guardrail_decisions=decisions,
+                            termination_reason=term_reason,
+                        )
+                        tracker.complete_operation("result_validation")
+                span_state["status"] = rag_result.status
+                span_state["llm_calls_used"] = self._gateway.calls_used
+            except Exception:
+                try:
+                    tracker.mark_failed()
+                except Exception as tel_exc:
+                    logger.warning(
+                        "telemetry_mark_failed_error",
+                        error_class=type(tel_exc).__name__,
                     )
-                else:
-                    term_reason = (
-                        "answered"
-                        if answer_result.status == "answered"
-                        else "generator_insufficient_context"
+                raise
+            finally:
+                try:
+                    tracker.sync_gateway_counters(self._gateway)
+                    snap = tracker.snapshot()
+                    self._last_partial_telemetry = snap
+                    self._observability.emit_telemetry_children(
+                        snap, request_id=request_id
                     )
-                    tracker.set_termination_reason(term_reason)
-                    rag_result = BaselineRAGResult(
-                        question=normalized_question,
-                        status=answer_result.status,
-                        answer_text=answer_result.answer_text,
-                        citations=answer_result.citations,
-                        used_citation_ids=answer_result.used_citation_ids,
-                        namespaces_queried=safe_retrieval.namespaces_queried,
-                        per_namespace_counts=safe_retrieval.per_namespace_counts,
-                        retrieved_chunks=len(safe_retrieval.chunks),
-                        omitted_context_chunks=answer_result.omitted_context_chunks,
-                        retrieval_latency_ms=safe_retrieval.duration_ms,
-                        generation_latency_ms=answer_result.latency_ms,
-                        total_latency_ms=total_ms,
-                        model=answer_result.model,
-                        provider=answer_result.provider,
-                        token_usage=answer_result.token_usage,
-                        llm_calls_used=self._gateway.calls_used,
-                        retrieved_chunk_records=safe_retrieval.chunks,
-                        supplied_context_text=answer_result.supplied_context_text,
-                        guardrail_decisions=decisions,
-                        termination_reason=term_reason,
+                except Exception as tel_exc:
+                    logger.warning(
+                        "telemetry_finalization_failed",
+                        error_class=type(tel_exc).__name__,
                     )
-                tracker.complete_operation("result_validation")
-        except Exception:
-            try:
-                tracker.mark_failed()
-            except Exception as tel_exc:
-                logger.warning(
-                    "telemetry_mark_failed_error",
-                    error_class=type(tel_exc).__name__,
-                )
-            raise
-        finally:
-            try:
-                tracker.sync_gateway_counters(self._gateway)
-                self._last_partial_telemetry = tracker.snapshot()
-            except Exception as tel_exc:
-                logger.warning(
-                    "telemetry_finalization_failed",
-                    error_class=type(tel_exc).__name__,
-                )
 
         logger.info(
             "baseline_rag_completed",

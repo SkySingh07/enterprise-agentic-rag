@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import time
-import uuid
 from collections.abc import Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -997,87 +996,89 @@ class AgenticRAGService:
             "token_usage": TokenUsage(),
         }
 
-        request_id = uuid.uuid4().hex[:12]
+        request_id = self._observability.resolve_request_id()
         param_token = _REQUEST_PARAMS.set(params)
-        try:
-            with (
-                bind_telemetry(tracker),
-                self._observability.trace_stage(
-                    "agentic_rag",
-                    request_id=request_id,
-                    system="system_c_agentic",
-                ) as span_state,
-            ):
-                final_state: AgentGraphState = self._graph.invoke(
-                    initial_state,
-                    config={"recursion_limit": _LANGGRAPH_RECURSION_LIMIT},
-                )
-                span_state["status"] = final_state.get("answer_status") or "unknown"
-                span_state["llm_calls_used"] = self._gateway.calls_used
-
-                tracker.enter_operation("result_validation")
-                status = final_state["answer_status"]
-                answer_text = final_state["answer_text"]
-                term_reason = final_state["termination_reason"]
-                if status is None or not answer_text or not term_reason:
-                    raise AgentExecutionError(
-                        "Agent graph terminated without valid output"
+        with self._observability.trace_stage(
+            "agentic_rag",
+            request_id=request_id,
+            system="system_c_agentic",
+        ) as span_state:
+            try:
+                with bind_telemetry(tracker):
+                    final_state: AgentGraphState = self._graph.invoke(
+                        initial_state,
+                        config={"recursion_limit": _LANGGRAPH_RECURSION_LIMIT},
                     )
+                    span_state["status"] = final_state.get("answer_status") or "unknown"
+                    span_state["llm_calls_used"] = self._gateway.calls_used
 
-                total_ms = round(max(0.0, self._clock() - start_time) * 1000.0, 2)
-                result = AgenticRAGResult(
-                    question=normalized_question,
-                    status=status,
-                    answer_text=answer_text,
-                    citations=final_state["citations"],
-                    used_citation_ids=final_state["used_citation_ids"],
-                    namespaces_queried=final_state["namespaces_queried"],
-                    per_namespace_counts=final_state["per_namespace_counts"],
-                    retrieved_chunks=len(final_state["reranked_chunks"]),
-                    omitted_context_chunks=final_state["omitted_context_chunks"],
-                    retrieval_latency_ms=final_state["retrieval_latency_ms"],
-                    rerank_latency_ms=final_state["rerank_latency_ms"],
-                    generation_latency_ms=final_state["generation_latency_ms"],
-                    total_latency_ms=total_ms,
-                    model=final_state["model"],
-                    provider=final_state["provider"],
-                    token_usage=final_state["token_usage"],
-                    llm_calls_used=self._gateway.calls_used,
-                    retrieved_chunk_records=final_state["reranked_chunks"],
-                    supplied_context_text=final_state["supplied_context_text"],
-                    nodes_visited=final_state["nodes_visited"],
-                    query_rewrite_count=final_state["query_rewrite_count"],
-                    retrieval_attempt_count=final_state["retrieval_attempt_count"],
-                    assessment_outcomes=final_state["assessment_outcomes"],
-                    guardrail_decisions=final_state["guardrail_decisions"],
-                    termination_reason=term_reason,
-                    stage_latencies_ms=final_state["stage_latencies_ms"],
-                    intent_routing_strategy=final_state["intent_routing_strategy"],
-                    llm_classification_invoked=final_state[
-                        "llm_classification_invoked"
-                    ],
-                    intent_routing_reason=final_state["intent_routing_reason"],
-                )
-                tracker.complete_operation("result_validation")
-        except Exception:
-            try:
-                tracker.mark_failed()
-            except Exception as tel_exc:
-                logger.warning(
-                    "telemetry_mark_failed_error",
-                    error_class=type(tel_exc).__name__,
-                )
-            raise
-        finally:
-            _REQUEST_PARAMS.reset(param_token)
-            try:
-                tracker.sync_gateway_counters(self._gateway)
-                self._last_partial_telemetry = tracker.snapshot()
-            except Exception as tel_exc:
-                logger.warning(
-                    "telemetry_finalization_failed",
-                    error_class=type(tel_exc).__name__,
-                )
+                    tracker.enter_operation("result_validation")
+                    status = final_state["answer_status"]
+                    answer_text = final_state["answer_text"]
+                    term_reason = final_state["termination_reason"]
+                    if status is None or not answer_text or not term_reason:
+                        raise AgentExecutionError(
+                            "Agent graph terminated without valid output"
+                        )
+
+                    total_ms = round(max(0.0, self._clock() - start_time) * 1000.0, 2)
+                    result = AgenticRAGResult(
+                        question=normalized_question,
+                        status=status,
+                        answer_text=answer_text,
+                        citations=final_state["citations"],
+                        used_citation_ids=final_state["used_citation_ids"],
+                        namespaces_queried=final_state["namespaces_queried"],
+                        per_namespace_counts=final_state["per_namespace_counts"],
+                        retrieved_chunks=len(final_state["reranked_chunks"]),
+                        omitted_context_chunks=final_state["omitted_context_chunks"],
+                        retrieval_latency_ms=final_state["retrieval_latency_ms"],
+                        rerank_latency_ms=final_state["rerank_latency_ms"],
+                        generation_latency_ms=final_state["generation_latency_ms"],
+                        total_latency_ms=total_ms,
+                        model=final_state["model"],
+                        provider=final_state["provider"],
+                        token_usage=final_state["token_usage"],
+                        llm_calls_used=self._gateway.calls_used,
+                        retrieved_chunk_records=final_state["reranked_chunks"],
+                        supplied_context_text=final_state["supplied_context_text"],
+                        nodes_visited=final_state["nodes_visited"],
+                        query_rewrite_count=final_state["query_rewrite_count"],
+                        retrieval_attempt_count=final_state["retrieval_attempt_count"],
+                        assessment_outcomes=final_state["assessment_outcomes"],
+                        guardrail_decisions=final_state["guardrail_decisions"],
+                        termination_reason=term_reason,
+                        stage_latencies_ms=final_state["stage_latencies_ms"],
+                        intent_routing_strategy=final_state["intent_routing_strategy"],
+                        llm_classification_invoked=final_state[
+                            "llm_classification_invoked"
+                        ],
+                        intent_routing_reason=final_state["intent_routing_reason"],
+                    )
+                    tracker.complete_operation("result_validation")
+            except Exception:
+                try:
+                    tracker.mark_failed()
+                except Exception as tel_exc:
+                    logger.warning(
+                        "telemetry_mark_failed_error",
+                        error_class=type(tel_exc).__name__,
+                    )
+                raise
+            finally:
+                _REQUEST_PARAMS.reset(param_token)
+                try:
+                    tracker.sync_gateway_counters(self._gateway)
+                    snap = tracker.snapshot()
+                    self._last_partial_telemetry = snap
+                    self._observability.emit_telemetry_children(
+                        snap, request_id=request_id
+                    )
+                except Exception as tel_exc:
+                    logger.warning(
+                        "telemetry_finalization_failed",
+                        error_class=type(tel_exc).__name__,
+                    )
 
         logger.info(
             "agentic_rag_completed",
