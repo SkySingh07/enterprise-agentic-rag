@@ -1,8 +1,10 @@
 services:
   portkey-gateway:
+    # Note: :latest is unverified locally (Docker unavailable in dev sandbox);
+    # pin to a verified digest/tag before production use.
     image: portkeyai/gateway:latest
     ports:
-      - "8787:8787"
+      - "127.0.0.1:8787:8787"
     environment:
       - NODE_ENV=production
     restart: unless-stopped

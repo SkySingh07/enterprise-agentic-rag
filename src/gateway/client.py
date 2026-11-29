@@ -490,13 +490,23 @@ class PortkeyGatewayClient(_BaseGatewayClient):
     def close(self) -> None:
         """Close owned Portkey SDK client if created lazily; never close injected."""
         if self._owned_client is not None:
-            oai = getattr(self._owned_client, "openai_client", None)
-            close_fn = getattr(oai, "close", None) or getattr(
-                self._owned_client, "close", None
-            )
-            if callable(close_fn):
-                with contextlib.suppress(Exception):
-                    close_fn()
+            chat_obj = getattr(self._owned_client, "chat", None)
+            comp_obj = getattr(chat_obj, "completions", None)
+            candidates = [
+                getattr(self._owned_client, "openai_client", None),
+                getattr(comp_obj, "openai_client", None),
+                getattr(comp_obj, "_client", None),
+                self._owned_client,
+            ]
+            seen_ids: set[int] = set()
+            for obj in candidates:
+                if obj is None or id(obj) in seen_ids:
+                    continue
+                seen_ids.add(id(obj))
+                close_fn = getattr(obj, "close", None)
+                if callable(close_fn):
+                    with contextlib.suppress(Exception):
+                        close_fn()
             self._owned_client = None
 
     def __enter__(self) -> PortkeyGatewayClient:
@@ -577,6 +587,8 @@ class PortkeyGatewayClient(_BaseGatewayClient):
             from portkey_ai import Portkey
 
             client = Portkey(**kwargs)
+            chat_obj = getattr(client, "chat", None)
+            comp_obj = getattr(chat_obj, "completions", None)
             if hasattr(client, "openai_client") and hasattr(
                 client.openai_client, "with_options"
             ):
@@ -584,6 +596,21 @@ class PortkeyGatewayClient(_BaseGatewayClient):
                     max_retries=0,
                     timeout=remaining_seconds,
                 )
+            if (
+                comp_obj is not None
+                and hasattr(comp_obj, "openai_client")
+                and hasattr(comp_obj.openai_client, "with_options")
+            ):
+                comp_obj.openai_client = comp_obj.openai_client.with_options(
+                    max_retries=0,
+                    timeout=remaining_seconds,
+                )
+            for sub in (
+                getattr(chat_obj, "_client", None),
+                getattr(comp_obj, "_client", None),
+            ):
+                if sub is not None and hasattr(sub, "max_retries"):
+                    sub.max_retries = 0
             self._owned_client = client
             return client
         except GatewayError:
