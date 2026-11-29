@@ -53,9 +53,31 @@ flowchart TD
 | **Guardrails** | Prompt untrusted tags | Prompt untrusted tags | Input, retrieval quarantine, output secret checks |
 | **Shared Limits** | 30s deadline, 1 call | 30s deadline, 1 call | 30s deadline, 8 logical LLM calls |
 
+### Observed Held-Out Benchmark Results (`test` Split — 30 Questions)
+
+> **Note:** Held-out results are aggregated directly across all `30` individual question records (`3` batches of `10` questions per system, Git commit `8e444c8`, `dirty=False`) under matched retrieval (`candidate_top_k=10`, `top_k=5`) and `gemini-3.1-flash-lite`. See [docs/BENCHMARK_RESULTS.md](file:///c:/Users/HP/Projects/enterprise-agentic-rag/docs/BENCHMARK_RESULTS.md) for the full per-category breakdown, development split comparison, and methodology notes.
+
+| Metric | System A (Baseline) | System B (FlashRank) | System C (Agentic) |
+|---|---:|---:|---:|
+| **Completed / Attempted** | **27 / 30** (90.0%) | 24 / 30 (80.0%) | 20 / 30 (66.7%) |
+| **Strict Behavior Accuracy** | **0.6000** | 0.5000 | **0.6000** |
+| **Binary Accuracy** | **0.7333** | 0.6667 | 0.6667 |
+| **Document Precision@5** | 0.8704 (18/18) | 0.8148 (18/18) | **0.9167 (18/18)** |
+| **Document Recall@5** | **0.9722 (18/18)** | 0.9444 (18/18) | 0.9167 (18/18) |
+| **Retrieved Evidence Recall** | 0.7500 (18/18) | **0.8056 (18/18)** | **0.8056 (18/18)** |
+| **Supplied Evidence Recall** | 0.7941 (17/18) | 0.8214 (14/18) | **0.9545 (11/18)** |
+| **Citation Evidence Overlap** | 0.7304 (17/17) | 0.7857 (14/14) | **0.9394 (11/11)** |
+| **RAGAS Faithfulness** | 0.9364 (11/16) | 0.9286 (7/16) | **0.9444 (9/11)** |
+| **RAGAS Answer Relevancy** | **0.8480 (15/16)** | 0.8383 (10/16) | 0.8448 (10/11) |
+| **RAGAS Context Precision** | 0.5576 (11/17) | N/A (0/14) | **1.0000 (10/11)** |
+| **RAGAS Context Recall** | 0.7059 (17/17) | 0.8636 (11/14) | **0.9000 (10/11)** |
+| **Judge Correctness / Completeness** | 1.0000 / 0.9615 (13/14) | 1.0000 / 0.9375 (8/13) | **1.0000 / 1.0000 (8/11)** |
+| **Mean / p95 Total Latency (ms)** | **5048.15 / 9386.90** (`27/30`) | 7125.71 / 15516.60 (`24/30`) | 8944.75 / 18852.35 (`20/30`) |
+| **Gen LLM Calls (Total / Mean)** | 30 / 1.00 | 30 / 1.00 | 78 / 2.60 |
+
 ### Observed Development Benchmark Results (`dev` Split — 15 Questions)
 
-> **Note:** Development results are from `data/evaluation/dev_questions.json` (`15` questions) under matched retrieval (`per_ns_top_k=10`, `top_k=5`) and `gemini-3.1-flash-lite` (`12.0 RPM` pacing). Held-out `test_questions.json` (`30` questions) remains frozen and unexecuted.
+> **Note:** Development results are from `data/evaluation/dev_questions.json` (`15` questions) under matched retrieval (`candidate_top_k=10`, `top_k=5`) and `gemini-3.1-flash-lite` (`12.0 RPM` pacing).
 
 | Metric | System A (`20261128T105415Z_...`) | System B (`20261128T104152Z_...`) | System C (`20261128T141141Z_...`) |
 |---|---:|---:|---:|
@@ -70,11 +92,11 @@ flowchart TD
 | **RAGAS Faithfulness** | **1.0000 (5/7)** | 0.9345 (6/9) | 0.7500 (4/5) |
 | **RAGAS Answer Relevancy** | 0.8505 (7/7) | 0.8605 (8/9) | **0.8719 (4/5)** |
 | **RAGAS Context Precision** | 0.5714 (7/7) | **0.8194 (6/8)** | 0.8000 (5/6) |
-| **RAGAS Context Recall** | 0.7857 (7/8) | 0.8571 (7/8) | **0.9167 (6/6)** |
+| **RAGAS Context Recall** | 0.7857 (7/7) | 0.8571 (7/8) | **0.9167 (6/6)** |
 | **Judge Correctness / Completeness** | 1.0000 (4/5) | 1.0000 (7/7) | 1.0000 (5/5) |
 | **Mean Total Latency (ms)** | 4114.38 (13/15) | 8045.62 (13/15) | 9472.50 (12/15) |
 
-> **Benchmark Limitations:** Systems A, B, and C each experienced transient free-tier failures on `dev` (`2` generation failures in A, `2` timeouts in B, `1` Gemini `503`/generation failure + `2` timeouts in C), producing differing observation counts across metrics (`5/7`, `6/8`, `7/9`, etc.). Unavailable metrics are reported as `N/A` and never coerced to `0`.
+> **Benchmark Limitations:** Systems A, B, and C each experienced transient free-tier Gemini `503` / generation failures and timeouts (`test`: `3/30` A, `6/30` B, `10/30` C; `dev`: `2/15` A, `2/15` B, `3/15` C), producing differing observation counts across conditional metrics. Unavailable metrics are reported as `N/A` and never coerced to `0` (in held-out System B, all `14` applicable `ragas_context_precision` evaluations failed due to `8` `GatewayTimeoutError` deadline expirations and `6` HTTP `503` `GatewayError` responses). Additionally, `AgenticSystemAdapter.consume_last_partial_telemetry` does not record `query_rewrite_count` or `retrieval_attempt_count` on failed System C calls (`None` on all `10` failed held-out runs, even when up to `6` LLM calls ran before failure), so held-out rewrite/attempt counts reflect the `20` completed runs only; see [docs/BENCHMARK_RESULTS.md](file:///c:/Users/HP/Projects/enterprise-agentic-rag/docs/BENCHMARK_RESULTS.md) for details.
 
 ---
 
