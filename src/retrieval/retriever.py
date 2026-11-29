@@ -514,6 +514,25 @@ def _sanitize_lexical_fallback_reason(exc: Exception) -> str:
     return f"lexical_error:{type(exc).__name__}"[:128]
 
 
+def load_verified_lexical_index(settings: Settings) -> LocalBM25Index:
+    """Load and fingerprint-verify the configured local BM25 lexical index."""
+    reg_path = Path("data/processed/ingestion_registry.json")
+    expected_corpus_fp = (
+        compute_corpus_fingerprint_from_registry(reg_path)
+        if reg_path.exists()
+        else None
+    )
+    expected_chunking_fp = compute_chunking_fingerprint(settings)
+    return LocalBM25Index.load_json(
+        settings.lexical_index_path,
+        base_dir=Path.cwd(),
+        expected_corpus_fingerprint=expected_corpus_fp,
+        expected_chunking_fingerprint=expected_chunking_fp,
+        expected_bm25_k1=settings.bm25_k1,
+        expected_bm25_b=settings.bm25_b,
+    )
+
+
 class HybridRetriever:
     """Combines dense Pinecone retrieval with local BM25 and 1-based RRF."""
 
@@ -544,30 +563,25 @@ class HybridRetriever:
         self._lexical_loader = lexical_index_loader
         self._index_lock = threading.Lock()
 
-    def _get_lexical_index(self) -> LocalBM25Index:
-        with self._index_lock:
+    def _get_lexical_index(self, *, deadline: float | None = None) -> LocalBM25Index:
+        if self._lexical_index is not None:
+            return self._lexical_index
+        if deadline is not None:
+            remaining = deadline - self._clock()
+            if remaining <= 0.0 or not self._index_lock.acquire(timeout=remaining):
+                raise TimeoutError("Lexical index lock wait exceeded request deadline")
+        else:
+            self._index_lock.acquire()
+        try:
             if self._lexical_index is not None:
                 return self._lexical_index
             if self._lexical_loader is not None:
                 self._lexical_index = self._lexical_loader()
                 return self._lexical_index
-
-            reg_path = Path("data/processed/ingestion_registry.json")
-            expected_corpus_fp = (
-                compute_corpus_fingerprint_from_registry(reg_path)
-                if reg_path.exists()
-                else None
-            )
-            expected_chunking_fp = compute_chunking_fingerprint(self._settings)
-            self._lexical_index = LocalBM25Index.load_json(
-                self._settings.lexical_index_path,
-                base_dir=Path.cwd(),
-                expected_corpus_fingerprint=expected_corpus_fp,
-                expected_chunking_fingerprint=expected_chunking_fp,
-                expected_bm25_k1=self._settings.bm25_k1,
-                expected_bm25_b=self._settings.bm25_b,
-            )
+            self._lexical_index = load_verified_lexical_index(self._settings)
             return self._lexical_index
+        finally:
+            self._index_lock.release()
 
     def retrieve(
         self,
@@ -597,12 +611,21 @@ class HybridRetriever:
             deadline if deadline is not None else start_time + effective_timeout
         )
         effective_top_k = top_k if top_k is not None else self._settings.retrieval_top_k
+        effective_per_ns = (
+            per_namespace_top_k
+            if per_namespace_top_k is not None
+            else self._settings.retrieval_per_namespace_top_k
+        )
+        dense_pool_k = min(
+            effective_per_ns,
+            max(effective_top_k, self._settings.lexical_candidate_top_k),
+        )
 
         dense_res = self._dense.retrieve(
             normalized_query,
             namespaces=namespaces,
             per_namespace_top_k=per_namespace_top_k,
-            top_k=effective_top_k,
+            top_k=dense_pool_k,
             timeout_seconds=timeout_seconds,
             deadline=effective_deadline,
         )
@@ -620,7 +643,7 @@ class HybridRetriever:
             )
 
         try:
-            lex_index = self._get_lexical_index()
+            lex_index = self._get_lexical_index(deadline=effective_deadline)
             lexical_k = max(effective_top_k, self._settings.lexical_candidate_top_k)
             lexical_chunks = lex_index.search(
                 normalized_query,
@@ -649,15 +672,18 @@ class HybridRetriever:
                 reason=reason,
                 dense_candidates=len(dense_res.chunks),
             )
+            fallback_chunks = dense_res.chunks[:effective_top_k]
             return dense_res.model_copy(
                 update={
+                    "top_k": effective_top_k,
+                    "chunks": fallback_chunks,
                     "duration_ms": total_ms,
                     "configured_strategy": "hybrid",
                     "executed_strategy": "dense_fallback",
                     "score_type": "cosine",
-                    "dense_candidate_count": len(dense_res.chunks),
+                    "dense_candidate_count": len(fallback_chunks),
                     "lexical_candidate_count": 0,
-                    "fused_candidate_count": len(dense_res.chunks),
+                    "fused_candidate_count": len(fallback_chunks),
                     "dense_latency_ms": dense_res.duration_ms,
                     "lexical_latency_ms": lex_ms,
                     "fusion_latency_ms": 0.0,

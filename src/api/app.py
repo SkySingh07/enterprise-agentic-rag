@@ -39,9 +39,14 @@ from src.ingestion.embedder import SentenceTransformerEmbedder
 from src.ingestion.tokenizer import HuggingFaceFastTokenizer
 from src.logging import configure_logging, get_logger, request_context
 from src.observability import ObservabilityManager
+from src.retrieval.lexical import LexicalIndexError
 from src.retrieval.models import RetrievalError
 from src.retrieval.reranker import FlashRankReranker
-from src.retrieval.retriever import PineconeRetriever, embed_query
+from src.retrieval.retriever import (
+    build_retriever,
+    embed_query,
+    load_verified_lexical_index,
+)
 
 logger = get_logger(__name__)
 
@@ -118,6 +123,7 @@ def create_app(
         application.state.tokenizer = None
         application.state.embedder = None
         application.state.reranker = None
+        application.state.lexical_index = None
         application.state.http_client = (
             httpx.Client(
                 limits=httpx.Limits(max_connections=20, max_keepalive_connections=10)
@@ -131,6 +137,16 @@ def create_app(
             application.state.tokenizer = tok
             application.state.embedder = emb
             application.state.reranker = rerank
+            if eff_settings.retrieval_strategy == "hybrid":
+                try:
+                    application.state.lexical_index = load_verified_lexical_index(
+                        eff_settings
+                    )
+                except LexicalIndexError as exc:
+                    logger.warning(
+                        "api_startup_lexical_index_unavailable",
+                        error_class=type(exc).__name__,
+                    )
             application.state.warmup_duration_ms = w_ms
             application.state.models_warmed = True
             logger.info("api_startup_warmup_completed", warmup_duration_ms=w_ms)
@@ -223,10 +239,11 @@ def create_app(
                 if factory is not None:
                     svc = factory(payload.system, st.settings)
                 else:
-                    retriever = PineconeRetriever(
+                    retriever = build_retriever(
                         st.settings,
                         tokenizer=st.tokenizer,
                         embedder=st.embedder,
+                        lexical_index=getattr(st, "lexical_index", None),
                         allow_live_api=st.allow_live_api,
                     )
                     req_gateway = build_gateway_client(

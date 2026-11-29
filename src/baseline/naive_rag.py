@@ -6,6 +6,7 @@ import time
 from collections.abc import Callable, Sequence
 
 from config.settings import Settings
+from src.baseline.context import select_context_chunks
 from src.baseline.generator import BaselineGenerator
 from src.baseline.models import BaselineRAGResult
 from src.gateway.client import (
@@ -170,12 +171,35 @@ class BaselineRAGService:
                             termination_reason="guardrail_input_blocked",
                         )
 
+                    eff_top_k = (
+                        top_k if top_k is not None else self._settings.retrieval_top_k
+                    )
+                    if self._settings.context_selection_strategy == "overlap_aware":
+                        eff_per_ns = (
+                            per_namespace_top_k
+                            if per_namespace_top_k is not None
+                            else max(
+                                self._settings.retrieval_per_namespace_top_k,
+                                self._settings.context_candidate_pool_top_k,
+                            )
+                        )
+                        retrieve_top_k: int | None = min(
+                            eff_per_ns,
+                            max(
+                                eff_top_k,
+                                self._settings.context_candidate_pool_top_k,
+                            ),
+                        )
+                    else:
+                        eff_per_ns = per_namespace_top_k
+                        retrieve_top_k = top_k
+
                     tracker.mark_retrieval_started(start_time=start_time)
                     retrieval_result = self._retriever.retrieve(
                         normalized_question,
                         namespaces=namespaces,
-                        per_namespace_top_k=per_namespace_top_k,
-                        top_k=top_k,
+                        per_namespace_top_k=eff_per_ns,
+                        top_k=retrieve_top_k,
                         deadline=deadline,
                     )
                     tracker.mark_retrieval_completed(retrieval_result)
@@ -230,8 +254,22 @@ class BaselineRAGService:
                             termination_reason=term_reason,
                         )
 
+                    selection = select_context_chunks(
+                        safe_chunks,
+                        strategy=self._settings.context_selection_strategy,
+                        max_chunks=eff_top_k,
+                        max_context_chars=self._settings.max_context_chars,
+                        overlap_threshold=self._settings.context_overlap_threshold,
+                    )
+                    tracker.record_context_selection(
+                        strategy=selection.strategy,
+                        overlap_threshold=selection.overlap_threshold,
+                        excluded_redundant_ids=selection.excluded_redundant_chunk_ids,
+                        latency_ms=selection.selection_latency_ms,
+                        redundancy_ratio=selection.redundancy_ratio,
+                    )
                     safe_retrieval = retrieval_result.model_copy(
-                        update={"chunks": safe_chunks}
+                        update={"chunks": selection.selected_chunks}
                     )
                     now = self._clock()
                     if now > deadline:

@@ -181,6 +181,9 @@ class EvaluationRunConfigSnapshot(BaseModel):
     rrf_k: int | None = None
     bm25_k1: float | None = None
     bm25_b: float | None = None
+    context_selection_strategy: str | None = None
+    context_overlap_threshold: float | None = None
+    context_candidate_pool_top_k: int | None = None
     reranker_model_name: str | None = None
     reranker_candidate_top_k: int | None = None
     llm_gateway_backend: str

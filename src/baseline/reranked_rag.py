@@ -6,6 +6,7 @@ import time
 from collections.abc import Callable, Sequence
 
 from config.settings import Settings
+from src.baseline.context import select_context_chunks
 from src.baseline.generator import BaselineGenerator
 from src.baseline.models import BaselineRAGResult
 from src.gateway.client import (
@@ -121,11 +122,15 @@ class FlashRankRAGService:
         normalized_question = question.strip()
 
         eff_top_k = top_k if top_k is not None else self._settings.retrieval_top_k
-        eff_cand_k = (
-            candidate_top_k
-            if candidate_top_k is not None
+        default_cand_k = (
+            max(
+                self._settings.reranker_candidate_top_k,
+                self._settings.context_candidate_pool_top_k,
+            )
+            if self._settings.context_selection_strategy == "overlap_aware"
             else self._settings.reranker_candidate_top_k
         )
+        eff_cand_k = candidate_top_k if candidate_top_k is not None else default_cand_k
         if eff_top_k < 1 or eff_cand_k < 1:
             raise ValueError("top_k and candidate_top_k must be positive")
         if eff_cand_k < eff_top_k:
@@ -214,18 +219,23 @@ class FlashRankRAGService:
                             "Request deadline exceeded after retrieval before reranking"
                         )
 
+                    rerank_top_k = (
+                        eff_cand_k
+                        if self._settings.context_selection_strategy == "overlap_aware"
+                        else eff_top_k
+                    )
                     tracker.mark_rerank_started()
                     rerank_out = self._reranker.rerank(
                         normalized_question,
                         retrieval_result.chunks,
-                        top_k=eff_top_k,
+                        top_k=rerank_top_k,
                         deadline=deadline,
                     )
                     rerank_ms = rerank_out.duration_ms
                     reranked_retrieval = retrieval_result.model_copy(
                         update={
                             "chunks": rerank_out.chunks,
-                            "top_k": eff_top_k,
+                            "top_k": rerank_top_k,
                         }
                     )
                     retrieval_result = reranked_retrieval
@@ -283,8 +293,25 @@ class FlashRankRAGService:
                             termination_reason=term_reason,
                         )
 
+                    selection = select_context_chunks(
+                        safe_chunks,
+                        strategy=self._settings.context_selection_strategy,
+                        max_chunks=eff_top_k,
+                        max_context_chars=self._settings.max_context_chars,
+                        overlap_threshold=self._settings.context_overlap_threshold,
+                    )
+                    tracker.record_context_selection(
+                        strategy=selection.strategy,
+                        overlap_threshold=selection.overlap_threshold,
+                        excluded_redundant_ids=selection.excluded_redundant_chunk_ids,
+                        latency_ms=selection.selection_latency_ms,
+                        redundancy_ratio=selection.redundancy_ratio,
+                    )
                     safe_retrieval = reranked_retrieval.model_copy(
-                        update={"chunks": safe_chunks}
+                        update={
+                            "chunks": selection.selected_chunks,
+                            "top_k": eff_top_k,
+                        }
                     )
                     if self._clock() > deadline:
                         tracker.mark_generation_started()

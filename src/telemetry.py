@@ -151,6 +151,13 @@ class ExecutionTelemetrySnapshot(BaseModel):
     fusion_latency_ms: float | None = Field(default=None, ge=0.0)
     retrieval_fallback_reason: str | None = None
     lexical_index_fingerprint: str | None = None
+    context_selection_strategy: str | None = None
+    context_overlap_threshold: float | None = Field(default=None, ge=0.1, le=1.0)
+    excluded_redundant_chunk_ids: tuple[str, ...] = ()
+    context_selection_latency_ms: float | None = Field(default=None, ge=0.0)
+    context_redundancy_ratio: float | None = Field(default=None, ge=0.0, le=1.0)
+    context_char_count: int | None = Field(default=None, ge=0)
+    context_token_count: int | None = Field(default=None, ge=0)
 
 
 _ACTIVE_TELEMETRY: ContextVar[ExecutionTelemetryTracker | None] = ContextVar(
@@ -266,6 +273,13 @@ class ExecutionTelemetryTracker:
         self._fusion_latency_ms: float | None = None
         self._retrieval_fallback_reason: str | None = None
         self._lexical_index_fingerprint: str | None = None
+        self._context_selection_strategy: str | None = None
+        self._context_overlap_threshold: float | None = None
+        self._excluded_redundant_chunk_ids: list[str] = []
+        self._context_selection_latency_ms: float | None = None
+        self._context_redundancy_ratio: float | None = None
+        self._context_char_count: int | None = None
+        self._context_token_count: int | None = None
 
     def enter_node(self, node_name: str) -> None:
         self._active_node = node_name
@@ -382,6 +396,33 @@ class ExecutionTelemetryTracker:
 
     def record_selected_context(self, chunks: Sequence[RetrievedChunk]) -> None:
         self._selected_context_chunks = tuple(chunks)
+
+    def record_context_selection(
+        self,
+        *,
+        strategy: str,
+        overlap_threshold: float | None,
+        excluded_redundant_ids: Sequence[str],
+        latency_ms: float,
+        redundancy_ratio: float,
+    ) -> None:
+        self._context_selection_strategy = strategy
+        self._context_overlap_threshold = overlap_threshold
+        for vid in excluded_redundant_ids:
+            if vid not in self._excluded_redundant_chunk_ids:
+                self._excluded_redundant_chunk_ids.append(vid)
+        prev_ms = self._context_selection_latency_ms or 0.0
+        self._context_selection_latency_ms = round(prev_ms + max(0.0, latency_ms), 2)
+        self._context_redundancy_ratio = redundancy_ratio
+
+    def record_context_size(
+        self,
+        *,
+        char_count: int,
+        token_count: int | None = None,
+    ) -> None:
+        self._context_char_count = char_count
+        self._context_token_count = token_count
 
     def mark_rewrite_started(self) -> None:
         self.enter_operation("query_rewrite")
@@ -722,4 +763,11 @@ class ExecutionTelemetryTracker:
             fusion_latency_ms=self._fusion_latency_ms,
             retrieval_fallback_reason=self._retrieval_fallback_reason,
             lexical_index_fingerprint=self._lexical_index_fingerprint,
+            context_selection_strategy=self._context_selection_strategy,
+            context_overlap_threshold=self._context_overlap_threshold,
+            excluded_redundant_chunk_ids=tuple(self._excluded_redundant_chunk_ids),
+            context_selection_latency_ms=self._context_selection_latency_ms,
+            context_redundancy_ratio=self._context_redundancy_ratio,
+            context_char_count=self._context_char_count,
+            context_token_count=self._context_token_count,
         )

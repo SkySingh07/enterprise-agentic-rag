@@ -185,6 +185,7 @@ class BaselineGenerator:
         )
         if telemetry is not None:
             telemetry.record_prepared_context([c.vector_id for c in context.citations])
+            telemetry.record_context_size(char_count=len(context.context_text))
         messages = build_baseline_messages(retrieval_result.query, context)
 
         try:

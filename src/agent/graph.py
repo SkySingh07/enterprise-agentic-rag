@@ -26,6 +26,7 @@ from src.agent.prompts import (
     build_question_analysis_messages,
     parse_structured_output,
 )
+from src.baseline.context import select_context_chunks
 from src.baseline.generator import BaselineGenerator
 from src.gateway.client import (
     DirectGeminiGatewayClient,
@@ -426,12 +427,17 @@ class AgenticRAGService:
             key=lambda ch: (-ch.score, ch.vector_id),
         )[: max(params.candidate_top_k * 2, params.top_k)]
 
+        rerank_top_k = (
+            max(params.top_k, params.candidate_top_k)
+            if self._settings.context_selection_strategy == "overlap_aware"
+            else params.top_k
+        )
         if telemetry is not None:
             telemetry.mark_rerank_started()
         rerank_out = self._reranker.rerank(
             state["original_question"],
             bounded_pool,
-            top_k=params.top_k,
+            top_k=rerank_top_k,
             deadline=state["deadline"],
         )
         g_ret_t0 = self._clock()
@@ -441,6 +447,14 @@ class AgenticRAGService:
 
         safe_chunks, ret_decision = self._guardrails.check_retrieval(rerank_out.chunks)
         g_ret_ms = round(max(0.0, self._clock() - g_ret_t0) * 1000.0, 2)
+
+        selection = select_context_chunks(
+            safe_chunks,
+            strategy=self._settings.context_selection_strategy,
+            max_chunks=params.top_k,
+            max_context_chars=self._settings.max_context_chars,
+            overlap_threshold=self._settings.context_overlap_threshold,
+        )
 
         total_ret_ms = round(
             state["retrieval_latency_ms"] + retrieval_res.duration_ms, 2
@@ -452,6 +466,13 @@ class AgenticRAGService:
                 ret_decision.quarantined_chunk_ids,
             )
             telemetry.record_guardrail_decision(ret_decision, latency_ms=g_ret_ms)
+            telemetry.record_context_selection(
+                strategy=selection.strategy,
+                overlap_threshold=selection.overlap_threshold,
+                excluded_redundant_ids=selection.excluded_redundant_chunk_ids,
+                latency_ms=selection.selection_latency_ms,
+                redundancy_ratio=selection.redundancy_ratio,
+            )
 
         dur = round(max(0.0, self._clock() - t0) * 1000.0, 2)
         lat = dict(state["stage_latencies_ms"])
@@ -464,7 +485,7 @@ class AgenticRAGService:
             "retrieval_attempt_count": attempt,
             "retrieved_candidates": retrieval_res.chunks,
             "accumulated_candidates": merged,
-            "reranked_chunks": safe_chunks,
+            "reranked_chunks": selection.selected_chunks,
             "context_assessment": None,
             "retrieval_latency_ms": total_ret_ms,
             "rerank_latency_ms": total_rerank_ms,

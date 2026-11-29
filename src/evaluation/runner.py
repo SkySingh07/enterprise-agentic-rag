@@ -112,6 +112,13 @@ class PartialEvaluationTelemetry(BaseModel):
     fusion_latency_ms: float | None = None
     retrieval_fallback_reason: str | None = None
     lexical_index_fingerprint: str | None = None
+    context_selection_strategy: str | None = None
+    context_overlap_threshold: float | None = None
+    excluded_redundant_chunk_ids: tuple[str, ...] = ()
+    context_selection_latency_ms: float | None = None
+    context_redundancy_ratio: float | None = None
+    context_char_count: int | None = None
+    context_token_count: int | None = None
 
 
 def _to_evaluated_chunks(
@@ -253,6 +260,13 @@ def _normalize_partial_telemetry(
             fusion_latency_ms=partial.fusion_latency_ms,
             retrieval_fallback_reason=partial.retrieval_fallback_reason,
             lexical_index_fingerprint=partial.lexical_index_fingerprint,
+            context_selection_strategy=partial.context_selection_strategy,
+            context_overlap_threshold=partial.context_overlap_threshold,
+            excluded_redundant_chunk_ids=partial.excluded_redundant_chunk_ids,
+            context_selection_latency_ms=partial.context_selection_latency_ms,
+            context_redundancy_ratio=partial.context_redundancy_ratio,
+            context_char_count=partial.context_char_count,
+            context_token_count=partial.context_token_count,
         )
     # Fallback for custom/mock objects exposing legacy partial attributes
     ret_res = getattr(partial, "retrieval_result", None)
@@ -525,6 +539,17 @@ def _build_config_snapshot(
         rrf_k=settings.rrf_k if settings.retrieval_strategy == "hybrid" else None,
         bm25_k1=settings.bm25_k1 if settings.retrieval_strategy == "hybrid" else None,
         bm25_b=settings.bm25_b if settings.retrieval_strategy == "hybrid" else None,
+        context_selection_strategy=settings.context_selection_strategy,
+        context_overlap_threshold=(
+            settings.context_overlap_threshold
+            if settings.context_selection_strategy == "overlap_aware"
+            else None
+        ),
+        context_candidate_pool_top_k=(
+            settings.context_candidate_pool_top_k
+            if settings.context_selection_strategy == "overlap_aware"
+            else None
+        ),
         reranker_model_name=settings.reranker_model_name if uses_reranker else None,
         reranker_candidate_top_k=(
             settings.reranker_candidate_top_k if uses_reranker else None

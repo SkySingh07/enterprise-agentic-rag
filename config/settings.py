@@ -13,6 +13,7 @@ PineconeMetric = Literal["cosine"]
 LlamaParseTier = Literal["fast", "cost_effective", "agentic", "agentic_plus"]
 LlmGatewayBackend = Literal["direct_gemini", "portkey"]
 RetrievalStrategy = Literal["dense", "hybrid"]
+ContextSelectionStrategy = Literal["ranked", "overlap_aware"]
 
 
 class Settings(BaseSettings):
@@ -226,6 +227,27 @@ class Settings(BaseSettings):
         ge=1,
         le=200,
         description="Maximum lexical BM25 candidates retrieved before RRF fusion.",
+    )
+    context_selection_strategy: ContextSelectionStrategy = Field(
+        default="ranked",
+        description="Context selection strategy ('ranked' default or 'overlap_aware').",
+    )
+    context_overlap_threshold: float = Field(
+        default=0.65,
+        ge=0.1,
+        le=1.0,
+        description=(
+            "Compatible source-span overlap ratio at or above which lower-ranked "
+            "chunks are excluded by overlap-aware context selection."
+        ),
+    )
+    context_candidate_pool_top_k: int = Field(
+        default=10,
+        ge=1,
+        le=50,
+        description=(
+            "Approved candidate pool size inspected before overlap-aware selection."
+        ),
     )
 
     # Phase 5 FlashRank reranking configuration
@@ -522,6 +544,7 @@ class Settings(BaseSettings):
         "llamaparse_tier",
         "llm_gateway_backend",
         "retrieval_strategy",
+        "context_selection_strategy",
         mode="before",
     )
     @classmethod
