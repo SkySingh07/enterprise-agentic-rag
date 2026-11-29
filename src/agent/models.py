@@ -61,6 +61,9 @@ class AgentGraphState(TypedDict):
     active_query: str
     query_history: tuple[str, ...]
     question_classification: QuestionIntent | None
+    intent_routing_strategy: str | None
+    llm_classification_invoked: bool | None
+    intent_routing_reason: str | None
     clarification_or_refusal_text: str | None
     retrieved_candidates: tuple[RetrievedChunk, ...]
     accumulated_candidates: dict[str, RetrievedChunk]
@@ -127,3 +130,6 @@ class AgenticRAGResult(BaseModel):
     guardrail_decisions: tuple[GuardrailDecision, ...] = ()
     termination_reason: str = Field(min_length=1)
     stage_latencies_ms: dict[str, float] = Field(default_factory=dict)
+    intent_routing_strategy: str | None = None
+    llm_classification_invoked: bool | None = None
+    intent_routing_reason: str | None = None

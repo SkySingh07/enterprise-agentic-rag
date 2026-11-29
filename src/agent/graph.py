@@ -12,6 +12,7 @@ from typing import Any
 from langgraph.graph import END, START, StateGraph
 
 from config.settings import Settings
+from src.agent.intent_router import evaluate_fast_intent_route
 from src.agent.models import (
     AgentExecutionError,
     AgentGraphState,
@@ -213,6 +214,21 @@ class AgenticRAGService:
             top_k=self._settings.retrieval_top_k,
         )
 
+    def _has_sufficient_budget_for(
+        self,
+        state: AgentGraphState,
+        *,
+        min_logical: int,
+        min_physical: int,
+    ) -> bool:
+        remaining_calls = state["max_logical_llm_calls"] - self._gateway.calls_used
+        if remaining_calls < min_logical:
+            return False
+        remaining_phys = getattr(self._gateway, "remaining_physical_attempts", None)
+        if isinstance(remaining_phys, int) and not isinstance(remaining_phys, bool):
+            return remaining_phys >= min_physical
+        return True
+
     def _node_analyze_question(self, state: AgentGraphState) -> dict[str, Any]:
         t0 = self._clock()
         telemetry = get_active_telemetry()
@@ -227,6 +243,11 @@ class AgenticRAGService:
         if not in_decision.allowed:
             dur = round(max(0.0, self._clock() - t0) * 1000.0, 2)
             if telemetry is not None:
+                telemetry.record_intent_routing(
+                    strategy="guardrail_blocked",
+                    llm_invoked=False,
+                    reason="guardrail_input_blocked",
+                )
                 telemetry.mark_generation_skipped()
                 telemetry.set_termination_reason("guardrail_input_blocked")
                 telemetry.complete_node("analyze_question", dur)
@@ -234,6 +255,9 @@ class AgenticRAGService:
                 "nodes_visited": visited,
                 "guardrail_decisions": decisions,
                 "question_classification": "off_topic",
+                "intent_routing_strategy": "guardrail_blocked",
+                "llm_classification_invoked": False,
+                "intent_routing_reason": "guardrail_input_blocked",
                 "answer_status": "refuse_off_topic",
                 "clarification_or_refusal_text": (
                     "Request blocked by input security guardrail."
@@ -241,19 +265,84 @@ class AgenticRAGService:
                 "termination_reason": "guardrail_input_blocked",
             }
 
-        if self._gateway.calls_used >= state["max_logical_llm_calls"]:
+        if self._settings.agentic_fast_intent_routing_enabled:
+            route_decision = evaluate_fast_intent_route(state["original_question"])
+            if route_decision.route == "fast_path_in_domain":
+                dur = round(max(0.0, self._clock() - t0) * 1000.0, 2)
+                lat = dict(state["stage_latencies_ms"])
+                lat["analyze_question"] = round(
+                    lat.get("analyze_question", 0.0) + dur, 2
+                )
+                if telemetry is not None:
+                    telemetry.record_intent_routing(
+                        strategy="deterministic_fast_path",
+                        llm_invoked=False,
+                        reason=route_decision.reason,
+                    )
+                if not self._has_sufficient_budget_for(
+                    state, min_logical=2, min_physical=2
+                ):
+                    if telemetry is not None:
+                        telemetry.mark_generation_skipped()
+                        telemetry.set_termination_reason(
+                            "budget_exhausted_before_retrieval"
+                        )
+                        telemetry.complete_node("analyze_question", dur)
+                    return {
+                        "nodes_visited": visited,
+                        "guardrail_decisions": decisions,
+                        "question_classification": "in_domain",
+                        "intent_routing_strategy": "deterministic_fast_path",
+                        "llm_classification_invoked": False,
+                        "intent_routing_reason": route_decision.reason,
+                        "answer_status": "insufficient_context",
+                        "termination_reason": "budget_exhausted_before_retrieval",
+                        "stage_latencies_ms": lat,
+                    }
+                if telemetry is not None:
+                    telemetry.complete_node("analyze_question", dur)
+                return {
+                    "nodes_visited": visited,
+                    "guardrail_decisions": decisions,
+                    "question_classification": "in_domain",
+                    "intent_routing_strategy": "deterministic_fast_path",
+                    "llm_classification_invoked": False,
+                    "intent_routing_reason": route_decision.reason,
+                    "stage_latencies_ms": lat,
+                }
+            routing_strategy = "llm_fallback"
+            routing_reason = route_decision.reason
+        else:
+            routing_strategy = "llm_classification"
+            routing_reason = "fast_routing_disabled"
+
+        if not self._has_sufficient_budget_for(state, min_logical=1, min_physical=1):
             dur = round(max(0.0, self._clock() - t0) * 1000.0, 2)
             if telemetry is not None:
+                telemetry.record_intent_routing(
+                    strategy=routing_strategy,
+                    llm_invoked=False,
+                    reason="budget_exhausted_before_analysis",
+                )
                 telemetry.mark_generation_skipped()
                 telemetry.set_termination_reason("budget_exhausted_before_analysis")
                 telemetry.complete_node("analyze_question", dur)
             return {
                 "nodes_visited": visited,
                 "guardrail_decisions": decisions,
+                "intent_routing_strategy": routing_strategy,
+                "llm_classification_invoked": False,
+                "intent_routing_reason": "budget_exhausted_before_analysis",
                 "answer_status": "insufficient_context",
                 "termination_reason": "budget_exhausted_before_analysis",
             }
 
+        if telemetry is not None:
+            telemetry.record_intent_routing(
+                strategy=routing_strategy,
+                llm_invoked=True,
+                reason=routing_reason,
+            )
         resp = self._call_gateway(
             build_question_analysis_messages(state["original_question"]),
             deadline=state["deadline"],
@@ -266,6 +355,9 @@ class AgenticRAGService:
             "nodes_visited": visited,
             "guardrail_decisions": decisions,
             "question_classification": parsed.intent,
+            "intent_routing_strategy": routing_strategy,
+            "llm_classification_invoked": True,
+            "intent_routing_reason": routing_reason,
             "logical_llm_calls_used": self._gateway.calls_used,
             "token_usage": _add_tokens(state["token_usage"], resp.token_usage),
             "model": resp.model,
@@ -284,6 +376,12 @@ class AgenticRAGService:
             updates["termination_reason"] = "off_topic_question"
             if telemetry is not None:
                 telemetry.set_termination_reason("off_topic_question")
+        elif not self._has_sufficient_budget_for(state, min_logical=2, min_physical=2):
+            updates["answer_status"] = "insufficient_context"
+            updates["termination_reason"] = "budget_exhausted_before_retrieval"
+            if telemetry is not None:
+                telemetry.mark_generation_skipped()
+                telemetry.set_termination_reason("budget_exhausted_before_retrieval")
         if telemetry is not None:
             telemetry.complete_node("analyze_question", dur)
         return updates
@@ -724,37 +822,23 @@ class AgenticRAGService:
         if assessment is None:
             return "terminate_safe"
 
-        remaining_calls = state["max_logical_llm_calls"] - self._gateway.calls_used
-        remaining_phys = getattr(self._gateway, "remaining_physical_attempts", None)
-        has_phys_1 = (
-            True
-            if not isinstance(remaining_phys, int) or isinstance(remaining_phys, bool)
-            else remaining_phys >= 1
-        )
         if (
             assessment.context_relevant
             and assessment.evidence_sufficient
             and bool(state["reranked_chunks"])
         ):
             if (
-                remaining_calls >= 1
-                and has_phys_1
+                self._has_sufficient_budget_for(state, min_logical=1, min_physical=1)
                 and self._clock() <= state["deadline"]
             ):
                 return "generate_answer"
             return "terminate_safe"
 
         max_total_attempts = 1 + self._settings.max_retrieval_retries
-        has_phys_3 = (
-            True
-            if not isinstance(remaining_phys, int) or isinstance(remaining_phys, bool)
-            else remaining_phys >= 3
-        )
         # Reserve at least 2 calls after rewrite (assess + generate) -> need >= 3 now.
         if (
             state["retrieval_attempt_count"] < max_total_attempts
-            and remaining_calls >= 3
-            and has_phys_3
+            and self._has_sufficient_budget_for(state, min_logical=3, min_physical=3)
             and self._clock() <= state["deadline"]
         ):
             return "rewrite_query"
@@ -856,6 +940,9 @@ class AgenticRAGService:
             "active_query": normalized_question,
             "query_history": (normalized_question,),
             "question_classification": None,
+            "intent_routing_strategy": None,
+            "llm_classification_invoked": None,
+            "intent_routing_reason": None,
             "clarification_or_refusal_text": None,
             "retrieved_candidates": (),
             "accumulated_candidates": {},
@@ -942,6 +1029,11 @@ class AgenticRAGService:
                     guardrail_decisions=final_state["guardrail_decisions"],
                     termination_reason=term_reason,
                     stage_latencies_ms=final_state["stage_latencies_ms"],
+                    intent_routing_strategy=final_state["intent_routing_strategy"],
+                    llm_classification_invoked=final_state[
+                        "llm_classification_invoked"
+                    ],
+                    intent_routing_reason=final_state["intent_routing_reason"],
                 )
                 tracker.complete_operation("result_validation")
         except Exception:
@@ -968,6 +1060,8 @@ class AgenticRAGService:
             "agentic_rag_completed",
             status=status,
             termination_reason=term_reason,
+            intent_routing_strategy=final_state["intent_routing_strategy"],
+            llm_classification_invoked=final_state["llm_classification_invoked"],
             retrieval_attempts=final_state["retrieval_attempt_count"],
             query_rewrites=final_state["query_rewrite_count"],
             llm_calls_used=self._gateway.calls_used,

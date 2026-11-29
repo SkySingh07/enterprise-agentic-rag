@@ -128,6 +128,9 @@ class ExecutionTelemetrySnapshot(BaseModel):
     model: str | None = None
     provider: str | None = None
     termination_reason: str | None = None
+    intent_routing_strategy: str | None = None
+    llm_classification_invoked: bool | None = None
+    intent_routing_reason: str | None = None
 
 
 _ACTIVE_TELEMETRY: ContextVar[ExecutionTelemetryTracker | None] = ContextVar(
@@ -222,6 +225,9 @@ class ExecutionTelemetryTracker:
         self._model: str | None = None
         self._provider: str | None = None
         self._termination_reason: str | None = None
+        self._intent_routing_strategy: str | None = None
+        self._llm_classification_invoked: bool | None = None
+        self._intent_routing_reason: str | None = None
 
     def enter_node(self, node_name: str) -> None:
         self._active_node = node_name
@@ -513,6 +519,17 @@ class ExecutionTelemetryTracker:
     def set_termination_reason(self, reason: str | None) -> None:
         self._termination_reason = reason
 
+    def record_intent_routing(
+        self,
+        *,
+        strategy: str,
+        llm_invoked: bool,
+        reason: str,
+    ) -> None:
+        self._intent_routing_strategy = strategy
+        self._llm_classification_invoked = llm_invoked
+        self._intent_routing_reason = reason
+
     def _compute_token_accounting_status(self) -> TokenAccountingStatus:
         observed_calls = self._llm_calls_with_usage + self._llm_calls_missing_usage
         attempted = (
@@ -600,4 +617,7 @@ class ExecutionTelemetryTracker:
             model=self._model,
             provider=self._provider,
             termination_reason=self._termination_reason,
+            intent_routing_strategy=self._intent_routing_strategy,
+            llm_classification_invoked=self._llm_classification_invoked,
+            intent_routing_reason=self._intent_routing_reason,
         )

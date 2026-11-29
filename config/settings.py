@@ -98,6 +98,13 @@ class Settings(BaseSettings):
             "Maximum additional retrieval attempts after initial retrieval (0-2)."
         ),
     )
+    agentic_fast_intent_routing_enabled: bool = Field(
+        default=False,
+        description=(
+            "Enable conservative deterministic fast-path intent routing in System C "
+            "(defaults to False to preserve LLM classification until evaluated)."
+        ),
+    )
     dev_max_daily_usd: float = Field(
         default=0.0,
         ge=0.0,
