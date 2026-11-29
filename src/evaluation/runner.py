@@ -73,11 +73,16 @@ class PartialEvaluationTelemetry(BaseModel):
     llm_calls_missing_usage: int | None = None
     llm_calls_used: int | None = None
     physical_attempts: int | None = None
+    retry_count: int | None = None
+    fallback_count: int | None = None
+    cache_hits: int | None = None
     nodes_visited: tuple[str, ...] = ()
     nodes_completed: tuple[str, ...] = ()
     failed_stage: str | None = None
     failed_stage_latency_ms: float | None = None
     quarantined_chunk_ids: tuple[str, ...] = ()
+    selected_chunk_ids: tuple[str, ...] | None = None
+    submitted_to_generation: bool | None = None
     query_rewrite_count: int | None = None
     query_rewrites_started: int | None = None
     retrieval_attempt_count: int | None = None
@@ -85,6 +90,9 @@ class PartialEvaluationTelemetry(BaseModel):
     assessment_outcomes: tuple[str, ...] = ()
     termination_reason: str | None = None
     stage_latencies_ms: dict[str, float] | None = None
+    intent_routing_strategy: str | None = None
+    llm_classification_invoked: bool | None = None
+    intent_routing_reason: str | None = None
 
 
 def _to_evaluated_chunks(
@@ -176,11 +184,20 @@ def _normalize_partial_telemetry(
             llm_calls_missing_usage=partial.llm_calls_missing_usage,
             llm_calls_used=partial.llm_calls_attempted,
             physical_attempts=partial.physical_attempts,
+            retry_count=partial.retry_count,
+            fallback_count=partial.fallback_count,
+            cache_hits=partial.cache_hits,
             nodes_visited=partial.nodes_entered,
             nodes_completed=partial.nodes_completed,
             failed_stage=partial.failed_stage,
             failed_stage_latency_ms=partial.failed_stage_latency_ms,
             quarantined_chunk_ids=partial.quarantined_chunk_ids,
+            selected_chunk_ids=(
+                tuple(ch.vector_id for ch in partial.selected_context_chunks)
+                if partial.selected_context_chunks is not None
+                else None
+            ),
+            submitted_to_generation=partial.submitted_to_generation,
             query_rewrite_count=partial.query_rewrites_completed,
             query_rewrites_started=partial.query_rewrites_started,
             retrieval_attempt_count=partial.retrieval_attempts_completed,
@@ -190,6 +207,9 @@ def _normalize_partial_telemetry(
             stage_latencies_ms=(
                 dict(partial.stage_latencies_ms) if partial.stage_latencies_ms else None
             ),
+            intent_routing_strategy=partial.intent_routing_strategy,
+            llm_classification_invoked=partial.llm_classification_invoked,
+            intent_routing_reason=partial.intent_routing_reason,
         )
     # Fallback for custom/mock objects exposing legacy partial attributes
     ret_res = getattr(partial, "retrieval_result", None)
@@ -334,6 +354,9 @@ def _map_agentic_result(result: AgenticRAGResult) -> SystemEvaluationOutput:
         assessment_outcomes=result.assessment_outcomes,
         termination_reason=result.termination_reason,
         stage_latencies_ms=dict(result.stage_latencies_ms),
+        intent_routing_strategy=result.intent_routing_strategy,
+        llm_classification_invoked=result.llm_classification_invoked,
+        intent_routing_reason=result.intent_routing_reason,
     )
 
 
@@ -462,6 +485,14 @@ def _build_config_snapshot(
         max_context_chars=settings.max_context_chars,
         request_timeout_seconds=settings.request_timeout_seconds,
         max_llm_calls_per_query=settings.max_llm_calls_per_query,
+        max_physical_attempts_per_query=settings.max_physical_attempts_per_query,
+        max_retrieval_retries=settings.max_retrieval_retries,
+        agentic_fast_intent_routing_enabled=(
+            settings.agentic_fast_intent_routing_enabled
+        ),
+        portkey_max_retries=settings.portkey_max_retries,
+        portkey_retry_base_delay_seconds=settings.portkey_retry_base_delay_seconds,
+        portkey_cache_enabled=settings.portkey_cache_enabled,
         allow_live_api=allow_live_api,
     )
 
@@ -597,6 +628,17 @@ class EvaluationRunner:
                         if extra_partial is not None
                         else None
                     ),
+                    retry_count=(
+                        extra_partial.retry_count if extra_partial is not None else None
+                    ),
+                    fallback_count=(
+                        extra_partial.fallback_count
+                        if extra_partial is not None
+                        else None
+                    ),
+                    cache_hits=(
+                        extra_partial.cache_hits if extra_partial is not None else None
+                    ),
                     nodes_visited=out.nodes_visited,
                     nodes_completed=(
                         extra_partial.nodes_completed
@@ -607,6 +649,16 @@ class EvaluationRunner:
                         extra_partial.quarantined_chunk_ids
                         if extra_partial is not None
                         else ()
+                    ),
+                    selected_chunk_ids=(
+                        extra_partial.selected_chunk_ids
+                        if extra_partial is not None
+                        else None
+                    ),
+                    submitted_to_generation=(
+                        extra_partial.submitted_to_generation
+                        if extra_partial is not None
+                        else None
                     ),
                     query_rewrite_count=out.query_rewrite_count,
                     query_rewrites_started=(
@@ -623,6 +675,33 @@ class EvaluationRunner:
                     assessment_outcomes=out.assessment_outcomes,
                     termination_reason=out.termination_reason,
                     stage_latencies_ms=out.stage_latencies_ms,
+                    intent_routing_strategy=(
+                        out.intent_routing_strategy
+                        if out.intent_routing_strategy is not None
+                        else (
+                            extra_partial.intent_routing_strategy
+                            if extra_partial is not None
+                            else None
+                        )
+                    ),
+                    llm_classification_invoked=(
+                        out.llm_classification_invoked
+                        if out.llm_classification_invoked is not None
+                        else (
+                            extra_partial.llm_classification_invoked
+                            if extra_partial is not None
+                            else None
+                        )
+                    ),
+                    intent_routing_reason=(
+                        out.intent_routing_reason
+                        if out.intent_routing_reason is not None
+                        else (
+                            extra_partial.intent_routing_reason
+                            if extra_partial is not None
+                            else None
+                        )
+                    ),
                 )
                 records.append(record)
                 completed_count += 1
@@ -677,6 +756,15 @@ class EvaluationRunner:
                         physical_attempts=(
                             partial.physical_attempts if partial is not None else None
                         ),
+                        retry_count=(
+                            partial.retry_count if partial is not None else None
+                        ),
+                        fallback_count=(
+                            partial.fallback_count if partial is not None else None
+                        ),
+                        cache_hits=(
+                            partial.cache_hits if partial is not None else None
+                        ),
                         nodes_visited=(
                             partial.nodes_visited if partial is not None else ()
                         ),
@@ -693,6 +781,14 @@ class EvaluationRunner:
                         ),
                         quarantined_chunk_ids=(
                             partial.quarantined_chunk_ids if partial is not None else ()
+                        ),
+                        selected_chunk_ids=(
+                            partial.selected_chunk_ids if partial is not None else None
+                        ),
+                        submitted_to_generation=(
+                            partial.submitted_to_generation
+                            if partial is not None
+                            else None
                         ),
                         query_rewrite_count=(
                             partial.query_rewrite_count if partial is not None else None
@@ -720,6 +816,21 @@ class EvaluationRunner:
                         ),
                         stage_latencies_ms=(
                             partial.stage_latencies_ms if partial is not None else None
+                        ),
+                        intent_routing_strategy=(
+                            partial.intent_routing_strategy
+                            if partial is not None
+                            else None
+                        ),
+                        llm_classification_invoked=(
+                            partial.llm_classification_invoked
+                            if partial is not None
+                            else None
+                        ),
+                        intent_routing_reason=(
+                            partial.intent_routing_reason
+                            if partial is not None
+                            else None
                         ),
                         failure_category=category,
                         failure_diagnostic=diag,

@@ -668,10 +668,20 @@ class AgenticRAGService:
             }
 
         assessment = state["context_assessment"]
+        reranked_ids = tuple(ch.vector_id for ch in state["reranked_chunks"])
+        selected_ids = (
+            tuple(dict.fromkeys(assessment.relevant_chunk_ids))
+            if assessment is not None
+            else ()
+        )
         if (
             not state["reranked_chunks"]
             or assessment is None
             or not (assessment.context_relevant and assessment.evidence_sufficient)
+            or not selected_ids
+            or len(reranked_ids) != len(selected_ids)
+            or len(set(reranked_ids)) != len(reranked_ids)
+            or set(reranked_ids) != set(selected_ids)
         ):
             if telemetry is not None:
                 telemetry.mark_generation_skipped()

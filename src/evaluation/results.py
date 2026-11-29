@@ -93,6 +93,9 @@ class SystemEvaluationOutput(BaseModel):
     assessment_outcomes: tuple[str, ...] = ()
     termination_reason: str | None = None
     stage_latencies_ms: dict[str, float] | None = None
+    intent_routing_strategy: str | None = None
+    llm_classification_invoked: bool | None = None
+    intent_routing_reason: str | None = None
 
 
 class QuestionEvaluationRecord(BaseModel):
@@ -125,11 +128,16 @@ class QuestionEvaluationRecord(BaseModel):
     llm_calls_missing_usage: int | None = Field(default=None, ge=0)
     llm_calls_used: int | None = Field(default=None, ge=0)
     physical_attempts: int | None = Field(default=None, ge=0)
+    retry_count: int | None = Field(default=None, ge=0)
+    fallback_count: int | None = Field(default=None, ge=0)
+    cache_hits: int | None = Field(default=None, ge=0)
     nodes_visited: tuple[str, ...] = ()
     nodes_completed: tuple[str, ...] = ()
     failed_stage: str | None = None
     failed_stage_latency_ms: float | None = Field(default=None, ge=0.0)
     quarantined_chunk_ids: tuple[str, ...] = ()
+    selected_chunk_ids: tuple[str, ...] | None = None
+    submitted_to_generation: bool | None = None
     query_rewrite_count: int | None = Field(default=None, ge=0)
     query_rewrites_started: int | None = Field(default=None, ge=0)
     retrieval_attempt_count: int | None = Field(default=None, ge=0)
@@ -137,6 +145,9 @@ class QuestionEvaluationRecord(BaseModel):
     assessment_outcomes: tuple[str, ...] = ()
     termination_reason: str | None = None
     stage_latencies_ms: dict[str, float] | None = None
+    intent_routing_strategy: str | None = None
+    llm_classification_invoked: bool | None = None
+    intent_routing_reason: str | None = None
     failure_category: str | None = None
     failure_diagnostic: str | None = None
 
@@ -166,6 +177,12 @@ class EvaluationRunConfigSnapshot(BaseModel):
     max_context_chars: int
     request_timeout_seconds: int
     max_llm_calls_per_query: int
+    max_physical_attempts_per_query: int | None = None
+    max_retrieval_retries: int | None = None
+    agentic_fast_intent_routing_enabled: bool | None = None
+    portkey_max_retries: int | None = None
+    portkey_retry_base_delay_seconds: float | None = None
+    portkey_cache_enabled: bool | None = None
     allow_live_api: bool
 
 

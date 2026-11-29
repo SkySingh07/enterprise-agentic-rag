@@ -9,7 +9,7 @@ from typing import Literal
 IntentRoute = Literal["fast_path_in_domain", "llm_fallback"]
 
 _MIN_CHARS = 18
-_MIN_WORDS = 4
+_MIN_WORDS = 5
 
 _WORD_RE = re.compile(r"[a-z0-9][a-z0-9._-]*")
 
@@ -248,9 +248,25 @@ def evaluate_fast_intent_route(question: str) -> IntentRouteDecision:
     Any uncertainty, ambiguity, mixed-intent signal, or underspecified phrasing
     falls back to the existing LLM classifier (`llm_fallback`).
     """
+    if "\n" in question or "\r" in question or '"' in question:
+        return IntentRouteDecision(
+            route="llm_fallback", reason="multi_clause_or_quoted_input"
+        )
+
     normalized = " ".join(question.strip().lower().split())
     if len(normalized) < _MIN_CHARS:
         return IntentRouteDecision(route="llm_fallback", reason="too_short_or_vague")
+
+    if (
+        normalized.count("?") > 1
+        or "? " in normalized
+        or ". " in normalized
+        or "! " in normalized
+        or "; " in normalized
+    ):
+        return IntentRouteDecision(
+            route="llm_fallback", reason="multi_clause_or_quoted_input"
+        )
 
     words = _WORD_RE.findall(normalized)
     if len(words) < _MIN_WORDS:
@@ -274,9 +290,8 @@ def evaluate_fast_intent_route(question: str) -> IntentRouteDecision:
                 route="llm_fallback", reason="ambiguous_phrasing"
             )
 
-    has_question_mark = normalized.endswith("?")
     starts_with_interrogative = words[0] in _QUESTION_STARTERS
-    if not (has_question_mark or starts_with_interrogative):
+    if not starts_with_interrogative:
         return IntentRouteDecision(
             route="llm_fallback", reason="missing_question_framing"
         )

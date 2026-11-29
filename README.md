@@ -221,3 +221,12 @@ enterprise-agentic-rag/
 │   └── retrieval/                # PineconeRetriever & FlashRankReranker
 └── tests/unit/                   # Offline unit & integration test suite
 ```
+
+## V2 Core Reliability Updates (`development/v2`)
+
+> **Scope Note:** Published V1 benchmark metrics in [docs/BENCHMARK_RESULTS.md](docs/BENCHMARK_RESULTS.md) reflect the frozen V1 three-call baseline and have not been re-run against live APIs in V2. V2 behavior is verified via deterministic offline regression tests and controlled mocked comparisons.
+
+- **Request-Scoped Execution Telemetry:** [src/telemetry.py](src/telemetry.py) captures partial failure telemetry, stage latencies, evidence stages (`raw`, `reranked`, `approved`, `selected`, `prepared`, `submitted`), and `complete`/`partial`/`unknown` token accounting without masking exceptions or exposing raw text/secrets.
+- **Gateway Connection Pooling & Bounded Retries:** Lazy, reusable HTTPX connection pooling (owned clients closed on `close()`, injected clients left caller-owned), separate `MAX_LLM_CALLS_PER_QUERY` (logical) vs. `MAX_PHYSICAL_ATTEMPTS_PER_QUERY` (physical) budgets, and conservative retry eligibility (auth/quota/unknown-cause `429` and ambiguous read timeouts are never retried; cache hits do not fabricate attempt/token counts).
+- **Strict Context-Grader Validation:** System C validates `relevant_chunk_ids` strictly against guardrail-approved candidates (no silent fallback to all chunks) and verifies exact ID equality before generation.
+- **Opt-In Two-Call Fast Path (`AGENTIC_FAST_INTENT_ROUTING_ENABLED=false`):** Defaults to `false` (preserving the 3-call LLM classification path). When enabled, clearly specific in-domain queries bypass LLM classification after input guardrails (2 calls: `assess_context` + `generate_answer`), while ambiguous, mixed-intent, quoted, or multi-clause inputs fall back to LLM classification. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#11-v2-core-reliability-architecture).

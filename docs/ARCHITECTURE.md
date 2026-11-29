@@ -432,3 +432,31 @@ All three system configurations are evaluated under frozen conditions (identical
 | **Over-Aggressive PII Redaction on Network Docs** | Medium | Maintain explicit technical allowlists in guardrails for RFC 1918 subnets, public DNS IPs, MAC addresses, and kernel parameters. |
 | **Orphaned Vectors on Document Updates** | Medium | Upsert and verify replacement chunks in Pinecone prior to deleting obsolete chunk IDs tracked in `data/registry.json`. |
 | **Uncontrolled Evaluation & API Spend** | Medium | Require opt-in flags for paid integration tests, disable caching only during formal evaluation batches, enforce configurable budget guards, and set vendor-side hard caps. |
+
+---
+
+## 11. V2 Core Reliability Architecture
+
+> [!NOTE]
+> The V1 ablation measurements in `docs/BENCHMARK_RESULTS.md` remain frozen under the V1 three-call System C configuration. V2 reliability changes below are verified via deterministic offline unit and mocked integration tests; live provider performance has not been re-benchmarked.
+
+1. **Configuration & Default Routing (`AGENTIC_FAST_INTENT_ROUTING_ENABLED=false`)**
+   - System C defaults to `AGENTIC_FAST_INTENT_ROUTING_ENABLED=false` (three sequential LLM calls on a first-pass answer: `analyze_question`, `assess_context`, `generate_answer`).
+   - When `AGENTIC_FAST_INTENT_ROUTING_ENABLED=true`, `evaluate_fast_intent_route` in `src/agent/intent_router.py` runs **after** input guardrails (`check_input`). Only clearly specific, single-clause, interrogative, unquoted in-domain queries with `>= 2` domain anchors bypass the classification LLM call (yielding a two-call first-pass path: `assess_context` + `generate_answer`). Any ambiguity, mixed-intent, multi-clause/quoted text, or adversarial signal falls back to the LLM classifier.
+   - **Limitation:** Deterministic intent routing is conservative and English-centric; non-standard phrasing or novel domain terms fall back to the three-call path.
+
+2. **Strict Context-Grader Evidence Selection**
+   - `_node_assess_context` validates `relevant_chunk_ids` strictly against the current guardrail-approved `reranked_chunks` with no fallback to all chunks. Empty positive selections, unknown/quarantined IDs, and contradictory relevance/sufficiency flags are rejected and never routed to generation.
+   - `_node_generate_answer` enforces a defense-in-depth precondition verifying that `reranked_chunks` IDs match `context_assessment.relevant_chunk_ids` as an exact set before calling `BaselineGenerator.generate`.
+
+3. **Logical vs. Physical Attempt Budgets, Retries & Pooling**
+   - `max_llm_calls_per_query` (default `8`) bounds logical agent LLM calls; `max_physical_attempts_per_query` (default `16`) bounds total physical HTTP transport attempts including retries and fallbacks. Pre-retrieval budget checks (`min_logical=2, min_physical=2`) prevent retrieval when no valid completion path remains.
+   - `DirectGeminiGatewayClient` and `PortkeyGatewayClient` lazily initialize reusable HTTPX connection pools (`close()` releases owned clients while leaving caller-injected clients caller-owned).
+   - Bounded exponential backoff retries only confirmed transient failures (`500`, `502`, `503`, `504`, transport connect/pool errors, and explicitly transient `429` rate limits). Authentication (`401`/`403`), quota-exhaustion or unknown-cause `429`, and ambiguous read timeouts are not retried. Cache hits do not replay historical token usage or physical attempt counts.
+
+4. **Cooperative Deadlines vs. Hard Cancellation**
+   - Deadlines (`request_timeout_seconds`, max `30s`) are enforced cooperatively at node boundaries, before gateway calls, and before retry backoffs (`GatewayTimeoutError`). In-flight synchronous HTTP requests are bounded by per-request transport timeouts rather than asynchronous thread/process hard-cancellation.
+
+5. **Request-Scoped Telemetry & Token Accounting**
+   - `ExecutionTelemetryTracker` (`src/telemetry.py`) uses `ContextVar` request-local tracking and produces shallowly immutable `ExecutionTelemetrySnapshot` records even on failed paths, distinguishing `raw_retrieved_chunks`, `reranked_chunks`, `guardrail_approved_chunks`, `selected_context_chunks` (`None` if unassessed vs. `()` if empty), `prepared_context_chunk_ids`, and `submitted_to_generation` (`None` when unknown).
+   - `token_accounting_status` (`none`, `complete`, `partial`, `unknown`) and `llm_calls_unreported_possible` avoid fabricating zero tokens for missing or failed calls. Historical V1 evaluation records remain loadable with missing V2 fields preserved as `None`.
