@@ -42,7 +42,9 @@ from src.evaluation.semantic_models import (  # noqa: E402
 from src.gateway.models import GatewayError  # noqa: E402
 
 _DEFAULT_DEV_DATASET = _REPO_ROOT / "data" / "evaluation" / "dev_questions.json"
+_DEFAULT_V2_DEV_DATASET = _REPO_ROOT / "data" / "evaluation" / "v2_dev_questions.json"
 _DEFAULT_TEST_DATASET = _REPO_ROOT / "data" / "evaluation" / "test_questions.json"
+_DEFAULT_V2_TEST_DATASET = _REPO_ROOT / "data" / "evaluation" / "v2_test_questions.json"
 _DEFAULT_OUTPUT_DIR = _REPO_ROOT / "data" / "evaluation_runs"
 
 _ALL_SEMANTIC_METRICS: tuple[SemanticMetricName, ...] = (
@@ -229,14 +231,18 @@ def _build_warmed_baseline_system(
     *,
     tokenizer: Any,
     embedder: Any,
+    lexical_index: Any = None,
+    lexical_index_error: str | None = None,
 ) -> BaselineSystemAdapter:
     from src.baseline.naive_rag import BaselineRAGService
-    from src.retrieval.retriever import PineconeRetriever
+    from src.retrieval.retriever import build_retriever
 
-    retriever = PineconeRetriever(
+    retriever = build_retriever(
         settings,
         tokenizer=tokenizer,
         embedder=embedder,
+        lexical_index=lexical_index,
+        lexical_index_error=lexical_index_error,
         allow_live_api=True,
     )
     service = BaselineRAGService(
@@ -253,14 +259,18 @@ def _build_warmed_flashrank_system(
     tokenizer: Any,
     embedder: Any,
     reranker: Any,
+    lexical_index: Any = None,
+    lexical_index_error: str | None = None,
 ) -> FlashRankSystemAdapter:
     from src.baseline.reranked_rag import FlashRankRAGService
-    from src.retrieval.retriever import PineconeRetriever
+    from src.retrieval.retriever import build_retriever
 
-    retriever = PineconeRetriever(
+    retriever = build_retriever(
         settings,
         tokenizer=tokenizer,
         embedder=embedder,
+        lexical_index=lexical_index,
+        lexical_index_error=lexical_index_error,
         allow_live_api=True,
     )
     service = FlashRankRAGService(
@@ -278,14 +288,18 @@ def _build_warmed_agentic_system(
     tokenizer: Any,
     embedder: Any,
     reranker: Any,
+    lexical_index: Any = None,
+    lexical_index_error: str | None = None,
 ) -> AgenticSystemAdapter:
     from src.agent.graph import AgenticRAGService
-    from src.retrieval.retriever import PineconeRetriever
+    from src.retrieval.retriever import build_retriever
 
-    retriever = PineconeRetriever(
+    retriever = build_retriever(
         settings,
         tokenizer=tokenizer,
         embedder=embedder,
+        lexical_index=lexical_index,
+        lexical_index_error=lexical_index_error,
         allow_live_api=True,
     )
     service = AgenticRAGService(
@@ -301,12 +315,16 @@ def run_evaluate_cli(
     *,
     system: str = "baseline",
     split: str = "dev",
+    dataset_version: str = "v1",
     start_index: int = 0,
     max_questions: int | None = None,
     question_ids: Sequence[str] | None = None,
     top_k: int | None = None,
     per_namespace_top_k: int | None = None,
     candidate_top_k: int | None = None,
+    retrieval_strategy: str | None = None,
+    fast_intent_routing: bool | None = None,
+    portkey_max_retries: int | None = None,
     semantic: bool = False,
     metrics: str | None = None,
     output_dir: Path = _DEFAULT_OUTPUT_DIR,
@@ -362,13 +380,20 @@ def run_evaluate_cli(
             f"--per-namespace-top-k must be >= {min_per_ns} for --system {system}"
         )
 
-    effective_settings = base_settings.model_copy(
-        update={
-            "retrieval_top_k": eff_top_k,
-            "retrieval_per_namespace_top_k": eff_per_ns,
-            "reranker_candidate_top_k": eff_cand_k,
-        }
-    )
+    settings_updates: dict[str, Any] = {
+        "retrieval_top_k": eff_top_k,
+        "retrieval_per_namespace_top_k": eff_per_ns,
+        "reranker_candidate_top_k": eff_cand_k,
+        "portkey_cache_enabled": False,
+    }
+    if retrieval_strategy is not None:
+        settings_updates["retrieval_strategy"] = retrieval_strategy
+    if fast_intent_routing is not None:
+        settings_updates["agentic_fast_intent_routing_enabled"] = fast_intent_routing
+    if portkey_max_retries is not None:
+        settings_updates["portkey_max_retries"] = portkey_max_retries
+
+    effective_settings = base_settings.model_copy(update=settings_updates)
     _validate_zero_cost_safeguards(
         settings=effective_settings,
         live=live,
@@ -376,7 +401,14 @@ def run_evaluate_cli(
     )
     semantic_cfg = _parse_metric_config(semantic=semantic, metrics_arg=metrics)
 
-    default_ds = _DEFAULT_TEST_DATASET if split == "test" else _DEFAULT_DEV_DATASET
+    if dataset_version == "v2":
+        default_ds = (
+            _DEFAULT_V2_TEST_DATASET if split == "test" else _DEFAULT_V2_DEV_DATASET
+        )
+    elif dataset_version == "v1":
+        default_ds = _DEFAULT_TEST_DATASET if split == "test" else _DEFAULT_DEV_DATASET
+    else:
+        raise ValueError(f"Unsupported --dataset-version: {dataset_version!r}")
     resolved_dataset_path = dataset_path or default_ds
     full_dataset = load_evaluation_dataset(resolved_dataset_path)
     dataset_sha256 = compute_file_sha256(resolved_dataset_path)
@@ -392,11 +424,27 @@ def run_evaluate_cli(
         if system == "agentic"
         else selected_count
     )
+    per_q_phys_cap = min(
+        effective_settings.max_physical_attempts_per_query,
+        (effective_settings.max_llm_calls_per_query if system == "agentic" else 1)
+        * (1 + effective_settings.portkey_max_retries),
+    )
+    est_phys_gen_calls = selected_count * per_q_phys_cap
     est_sem_uncapped, est_sem_capped = _estimate_semantic_calls(
         question_count=selected_count,
         semantic_config=semantic_cfg,
         settings=effective_settings,
         top_k=eff_top_k,
+    )
+    est_phys_sem_calls = est_sem_capped * (1 + effective_settings.portkey_max_retries)
+    total_phys_requests = est_phys_gen_calls + est_phys_sem_calls
+    est_runtime_min = (
+        round(
+            total_phys_requests / effective_settings.eval_requests_per_minute,
+            2,
+        )
+        if effective_settings.eval_requests_per_minute > 0.0
+        else 0.0
     )
 
     enabled_sem = (
@@ -427,6 +475,10 @@ def run_evaluate_cli(
             f"  System: {system} | backend={effective_settings.llm_gateway_backend} "
             f"provider={effective_settings.llm_provider} "
             f"model={effective_settings.llm_model} "
+            f"retrieval={effective_settings.retrieval_strategy} "
+            f"fast_routing={effective_settings.agentic_fast_intent_routing_enabled} "
+            f"retries={effective_settings.portkey_max_retries} "
+            f"cache={effective_settings.portkey_cache_enabled} "
             f"top_k={eff_top_k} per_ns_top_k={eff_per_ns}{rerank_info}"
         )
         print(
@@ -434,9 +486,13 @@ def run_evaluate_cli(
             f"semantic={enabled_sem if enabled_sem else 'disabled'}"
         )
         print(
-            f"  Estimated LLM calls: generation={est_gen_calls}, "
-            f"semantic_eval={est_sem_capped} (uncapped_est={est_sem_uncapped}, "
-            f"run_cap={effective_settings.eval_max_calls_per_run})"
+            f"  Estimated LLM calls: logical_gen={est_gen_calls}, "
+            f"physical_gen_max={est_phys_gen_calls}, "
+            f"semantic_eval={est_sem_capped} (physical_sem_max={est_phys_sem_calls}, "
+            f"uncapped_est={est_sem_uncapped}, "
+            f"run_cap={effective_settings.eval_max_calls_per_run}), "
+            f"total_provider_requests_max={total_phys_requests}, "
+            f"est_min_runtime_min={est_runtime_min}"
         )
         print(f"  Output destination: {output_dir}")
         return 0
@@ -482,6 +538,17 @@ def run_evaluate_cli(
             f"(model={effective_settings.reranker_model_name})"
         )
 
+    lexical_index: Any = None
+    lexical_index_error: str | None = None
+    if effective_settings.retrieval_strategy == "hybrid" and system_factory is None:
+        from src.retrieval.lexical import LexicalIndexError
+        from src.retrieval.retriever import load_verified_lexical_index
+
+        try:
+            lexical_index = load_verified_lexical_index(effective_settings)
+        except LexicalIndexError as exc:
+            lexical_index_error = str(exc)
+
     if system_factory is not None:
         eval_system = system_factory(effective_settings)
     elif system == "flashrank":
@@ -490,6 +557,8 @@ def run_evaluate_cli(
             tokenizer=tokenizer,
             embedder=embedder,
             reranker=reranker,
+            lexical_index=lexical_index,
+            lexical_index_error=lexical_index_error,
         )
     elif system == "agentic":
         eval_system = _build_warmed_agentic_system(
@@ -497,12 +566,16 @@ def run_evaluate_cli(
             tokenizer=tokenizer,
             embedder=embedder,
             reranker=reranker,
+            lexical_index=lexical_index,
+            lexical_index_error=lexical_index_error,
         )
     else:
         eval_system = _build_warmed_baseline_system(
             effective_settings,
             tokenizer=tokenizer,
             embedder=embedder,
+            lexical_index=lexical_index,
+            lexical_index_error=lexical_index_error,
         )
     runner = EvaluationRunner(effective_settings, allow_live_api=True)
     shared_pacer = None
@@ -619,7 +692,37 @@ def main() -> int:
         "--split",
         default="dev",
         choices=["dev", "test"],
-        help="Dataset split ('test' is blocked in Phase 4E.1).",
+        help="Dataset split ('test' is blocked without --allow-held-out-test).",
+    )
+    parser.add_argument(
+        "--dataset-version",
+        default="v1",
+        choices=["v1", "v2"],
+        help="Evaluation dataset version ('v1' or 'v2').",
+    )
+    parser.add_argument(
+        "--dataset-path",
+        type=Path,
+        default=None,
+        help="Optional explicit evaluation dataset JSON path.",
+    )
+    parser.add_argument(
+        "--retrieval-strategy",
+        default=None,
+        choices=["dense", "hybrid"],
+        help="Optional retrieval strategy override ('dense' or 'hybrid').",
+    )
+    parser.add_argument(
+        "--fast-intent-routing",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Override AGENTIC_FAST_INTENT_ROUTING_ENABLED for System C.",
+    )
+    parser.add_argument(
+        "--portkey-max-retries",
+        type=int,
+        default=None,
+        help="Optional retry cap override (e.g., 0 for conservative pilot runs).",
     )
     parser.add_argument(
         "--start-index",
@@ -694,12 +797,17 @@ def main() -> int:
         return run_evaluate_cli(
             system=args.system,
             split=args.split,
+            dataset_version=args.dataset_version,
+            dataset_path=args.dataset_path,
             start_index=args.start_index,
             max_questions=args.max_questions,
             question_ids=args.question_id,
             top_k=args.top_k,
             per_namespace_top_k=args.per_namespace_top_k,
             candidate_top_k=args.candidate_top_k,
+            retrieval_strategy=args.retrieval_strategy,
+            fast_intent_routing=args.fast_intent_routing,
+            portkey_max_retries=args.portkey_max_retries,
             semantic=args.semantic,
             metrics=args.metrics,
             output_dir=args.output_dir,

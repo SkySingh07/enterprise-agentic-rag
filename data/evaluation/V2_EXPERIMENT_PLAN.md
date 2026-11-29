@@ -1,0 +1,41 @@
+# V2 End-to-End Development Experiment Plan
+
+> **Zero-Budget & Approval Gate:** Do **not** run `--live` commands until the project owner explicitly approves the experiment plan and confirms free-tier Gemini eligibility.
+
+## 1. Configurations (Common: `top_k=5`, `ranked` context, `direct_gemini`, `cache=False`, `DEV_MAX_DAILY_USD=0.0`)
+
+| ID | System | Retrieval Strategy | `candidate_top_k` | FlashRank | Agentic Routing |
+| --- | --- | --- | ---: | --- | --- |
+| `A` | `baseline` | `dense` | N/A | No | No |
+| `B1` | `flashrank` | `dense` | 10 | Yes | No |
+| `B2` | `flashrank` | `hybrid` | 20 | Yes | No |
+| `C1` | `agentic` | `dense` | 10 | Yes | LLM (`fast=false`) |
+| `C2` | `agentic` | `dense` | 10 | Yes | Fast (`fast=true`) |
+| `C3` | `agentic` | `hybrid` | 20 | Yes | Fast (`fast=true`) |
+
+*(Note: To isolate `dense` vs. `hybrid` from `candidate_top_k=10` vs. `20`, run optional matched `B1` / `C2` with `--candidate-top-k 20` if Stage 1 shows `B2`/`C3` gains.)*
+
+## 2. Stage 1: Fixed 6-Question Category-Stratified Pilot Subset
+Pre-selected before observing any model outputs:
+`dev-v2-001` (`factual`), `dev-v2-009` (`conceptual`), `dev-v2-016` (`multi_doc`), `dev-v2-021` (`ambiguous`), `dev-v2-026` (`insufficient_context`), `dev-v2-028` (`off_topic`).
+
+### Budget Upper Bounds (6 Pilot Questions, `--portkey-max-retries 0`, Deterministic Metrics Only)
+- `A`, `B1`, `B2`: `logical_gen = 6`, `physical_gen_max = 6`, `est_min_runtime = 0.5 min` at `12 RPM`.
+- `C1`, `C2`, `C3` (`max_llm_calls_per_query=8`, `max_physical_attempts_per_query=10`): `logical_gen_max = 48`, `physical_gen_max = 48` (with `--portkey-max-retries 0`), `est_min_runtime = 4.0 min` at `12 RPM`.
+- **Total Stage 1 upper bound (all 6 configs, deterministic):** `162` physical requests (`~13.5 min`).
+- Optional `--semantic` (capped at `eval_max_calls_per_question=12` -> `72` calls per 6-question run): run only on surviving Stage 2 configurations if free-tier quota permits.
+
+## 3. Exact Offline Dry-Run Commands (Stage 1 Pilot)
+
+```powershell
+$PILOT = "dev-v2-001,dev-v2-009,dev-v2-016,dev-v2-021,dev-v2-026,dev-v2-028"
+uv run --locked --extra ingest --extra eval --extra guardrails python scripts/evaluate.py --system baseline --split dev --dataset-version v2 --question-id $PILOT --top-k 5 --retrieval-strategy dense --portkey-max-retries 0
+uv run --locked --extra ingest --extra eval --extra guardrails python scripts/evaluate.py --system flashrank --split dev --dataset-version v2 --question-id $PILOT --top-k 5 --candidate-top-k 10 --retrieval-strategy dense --portkey-max-retries 0
+uv run --locked --extra ingest --extra eval --extra guardrails python scripts/evaluate.py --system flashrank --split dev --dataset-version v2 --question-id $PILOT --top-k 5 --candidate-top-k 20 --retrieval-strategy hybrid --portkey-max-retries 0
+uv run --locked --extra ingest --extra eval --extra guardrails python scripts/evaluate.py --system agentic --split dev --dataset-version v2 --question-id $PILOT --top-k 5 --candidate-top-k 10 --retrieval-strategy dense --no-fast-intent-routing --portkey-max-retries 0
+uv run --locked --extra ingest --extra eval --extra guardrails python scripts/evaluate.py --system agentic --split dev --dataset-version v2 --question-id $PILOT --top-k 5 --candidate-top-k 10 --retrieval-strategy dense --fast-intent-routing --portkey-max-retries 0
+uv run --locked --extra ingest --extra eval --extra guardrails python scripts/evaluate.py --system agentic --split dev --dataset-version v2 --question-id $PILOT --top-k 5 --candidate-top-k 20 --retrieval-strategy hybrid --fast-intent-routing --portkey-max-retries 0
+```
+
+## 4. Proposed Live Commands (Requires Explicit Approval)
+Append `--live --acknowledge-free-tier-eligibility` to the Stage 1 commands above, then run Stage 2 on the remaining 24 `v2_dev_questions.json` questions (`--start-index 0 --max-questions 12` / batching or `--question-id` excluding the 6 pilot IDs) and aggregate non-overlapping batches with `aggregate_evaluation_batches()`.

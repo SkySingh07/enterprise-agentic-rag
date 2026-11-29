@@ -30,3 +30,9 @@ This directory contains the curated development and held-out evaluation splits f
 
 - `dev_questions.json`: `cbbca6584bc10537c008395df4f8be03ca7a5ea43f49e99e68542a0cd523cf39`
 - `test_questions.json`: `9e30dbae40290f0b49e8f09c6120e9012adc86d964f155375c41de7ba41b0625`
+
+## V2 Evaluation Datasets (Milestone 3)
+
+- `v2_dev_questions.json` — **30** V2 development questions (`dev-v2-001` through `dev-v2-030`: `8` factual, `6` conceptual, `6` multi_doc, `3` ambiguous, `4` insufficient_context, `3` off_topic), SHA-256 `239c207658de537a7262e3376aed190072ec2110d8080f034345e527442f59f1`.
+- `V2_HELD_OUT_PROTOCOL.md` — Isolation and post-freeze authoring protocol for the 45-question V2 held-out split (`v2_test_questions.json`, not yet authored).
+- `V2_EXPERIMENT_PLAN.md` — Staged end-to-end development experiment plan, 6-question pilot subset, physical request budgets, and reproducible PowerShell commands.

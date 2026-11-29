@@ -39,7 +39,7 @@ INGESTED_DOCUMENT_IDS: frozenset[str] = frozenset(
     }
 )
 
-_QUESTION_ID_PATTERN = re.compile(r"^(dev|test)-[0-9]{3}$")
+_QUESTION_ID_PATTERN = re.compile(r"^(dev|test)(-v2)?-[0-9]{3}$")
 _SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 _PUNCT_RE = re.compile(r"[^\w\s]")
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -215,7 +215,9 @@ class EvaluationDataset(BaseModel):
         hide_input_in_errors=True,
     )
 
-    schema_version: Literal["1.0"]
+    schema_version: Literal["1.0", "2.0"]
+    dataset_version: str | None = Field(default=None, min_length=1, max_length=32)
+    authoring_notes: str | None = Field(default=None, min_length=1, max_length=1000)
     corpus_name: Literal["enterprise-agentic-rag-core-v1"]
     manifest_schema_version: Literal["1.0"]
     offset_semantics: Literal["utf8_lf_normalized_half_open"]

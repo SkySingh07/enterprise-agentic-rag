@@ -7,6 +7,7 @@ import os
 import subprocess
 import tempfile
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -20,8 +21,13 @@ from src.evaluation.metric_models import (
     EvaluationMetricsReport,
     LatencyStats,
 )
-from src.evaluation.models import DatasetSplit
-from src.evaluation.results import EvaluationRunResult, SystemId
+from src.evaluation.metrics import evaluate_run
+from src.evaluation.models import DatasetSplit, EvaluationDataset, EvaluationError
+from src.evaluation.results import (
+    EvaluationRunResult,
+    QuestionEvaluationRecord,
+    SystemId,
+)
 from src.evaluation.semantic_models import (
     SemanticEvaluationReport,
     SemanticMetricConfig,
@@ -768,3 +774,81 @@ def load_comparison_rows(runs_dir: Path) -> list[dict[str, Any]]:
             }
         )
     return rows
+
+
+def aggregate_evaluation_batches(
+    batches: Sequence[EvaluationRunResult],
+    dataset: EvaluationDataset,
+    *,
+    k: int,
+) -> tuple[EvaluationRunResult, EvaluationMetricsReport]:
+    """Combine non-overlapping EvaluationRunResult batches and recompute metrics.
+
+    Rejects duplicate question IDs or incompatible system, dataset, or
+    configuration snapshots rather than averaging batch-level averages.
+    """
+    if not batches:
+        raise EvaluationError("At least one evaluation batch is required")
+
+    first = batches[0]
+    seen_ids: set[str] = set()
+    by_qid: dict[str, QuestionEvaluationRecord] = {}
+
+    for batch in batches:
+        if batch.system_id != first.system_id:
+            raise EvaluationError("Cannot aggregate batches from different systems")
+        if batch.split != first.split or batch.split != dataset.split:
+            raise EvaluationError("Cannot aggregate batches from different splits")
+        if batch.dataset_sha256 != first.dataset_sha256:
+            raise EvaluationError(
+                "Cannot aggregate batches with different dataset_sha256"
+            )
+        if batch.config_snapshot != first.config_snapshot:
+            raise EvaluationError(
+                "Cannot aggregate batches with incompatible config_snapshot"
+            )
+        for rec in batch.records:
+            if rec.question_id in seen_ids:
+                raise EvaluationError(
+                    f"Duplicate question_id across batches: {rec.question_id!r}"
+                )
+            seen_ids.add(rec.question_id)
+            by_qid[rec.question_id] = rec
+
+    ordered_records = tuple(
+        by_qid[q.question_id] for q in dataset.questions if q.question_id in by_qid
+    )
+    completed_statuses = (
+        "answered",
+        "insufficient_context",
+        "clarify",
+        "refuse_off_topic",
+    )
+    completed_count = sum(1 for r in ordered_records if r.status in completed_statuses)
+    failed_count = len(ordered_records) - completed_count
+    combined = EvaluationRunResult(
+        schema_version=first.schema_version,
+        system_id=first.system_id,
+        split=first.split,
+        dataset_sha256=first.dataset_sha256,
+        corpus_name=first.corpus_name,
+        source_hashes_sha256=first.source_hashes_sha256,
+        config_snapshot=first.config_snapshot,
+        started_at=min(b.started_at for b in batches),
+        completed_at=max(b.completed_at for b in batches),
+        total_dataset_questions=len(dataset.questions),
+        attempted_count=len(ordered_records),
+        completed_count=completed_count,
+        failed_count=failed_count,
+        unattempted_count=max(0, len(dataset.questions) - len(ordered_records)),
+        records=ordered_records,
+    )
+    dataset_slice = dataset.model_copy(
+        update={
+            "questions": tuple(
+                q for q in dataset.questions if q.question_id in seen_ids
+            )
+        }
+    )
+    report = evaluate_run(combined, dataset_slice, k=k)
+    return combined, report

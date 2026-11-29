@@ -75,7 +75,11 @@ def test_default_dry_run_displays_plan_without_live_clients(
     out = capsys.readouterr().out
     assert "[DRY-RUN]" in out
     assert "Questions: 2/15" in out
-    assert "Estimated LLM calls: generation=2, semantic_eval=" in out
+    assert (
+        "Estimated LLM calls: logical_gen=2, physical_gen_max=6, "
+        "semantic_eval=20 (physical_sem_max=60,"
+    ) in out
+    assert "total_provider_requests_max=66" in out
     assert list(tmp_path.iterdir()) == []
 
 

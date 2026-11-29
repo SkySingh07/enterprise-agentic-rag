@@ -470,7 +470,7 @@ def test_system_c_cli_dry_run_and_evaluation_reporting(
     assert rc_eval == 0
     eval_out = capsys.readouterr().out
     assert "System: agentic" in eval_out
-    assert "generation=16" in eval_out
+    assert "logical_gen=16, physical_gen_max=32" in eval_out
 
     # Full adapter -> runner -> evaluate_run -> reporting round-trip.
     gw = _ScriptedGateway(

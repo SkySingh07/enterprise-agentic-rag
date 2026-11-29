@@ -347,7 +347,8 @@ class ExecutionTelemetryTracker:
         prev_ms = self._retrieval_latency_ms or 0.0
         self._retrieval_latency_ms = round(prev_ms + max(0.0, result.duration_ms), 2)
         self._configured_retrieval_strategy = result.configured_strategy
-        self._executed_retrieval_strategy = result.executed_strategy
+        if self._executed_retrieval_strategy != "dense_fallback":
+            self._executed_retrieval_strategy = result.executed_strategy
         self._retrieval_score_type = result.score_type
         self._dense_candidate_count = result.dense_candidate_count
         self._lexical_candidate_count = result.lexical_candidate_count
@@ -355,8 +356,10 @@ class ExecutionTelemetryTracker:
         self._dense_retrieval_latency_ms = result.dense_latency_ms
         self._lexical_retrieval_latency_ms = result.lexical_latency_ms
         self._fusion_latency_ms = result.fusion_latency_ms
-        self._retrieval_fallback_reason = result.fallback_reason
-        self._lexical_index_fingerprint = result.lexical_index_fingerprint
+        if result.fallback_reason is not None:
+            self._retrieval_fallback_reason = result.fallback_reason
+        if result.lexical_index_fingerprint is not None:
+            self._lexical_index_fingerprint = result.lexical_index_fingerprint
         self.complete_operation("retrieval", result.duration_ms)
 
     def mark_rerank_started(self) -> None:

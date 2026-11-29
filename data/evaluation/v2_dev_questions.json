@@ -1,0 +1,612 @@
+{
+  "schema_version": "2.0",
+  "dataset_version": "v2-dev-1.0",
+  "authoring_notes": "Authored against the 9 verified local ingested documents in enterprise-agentic-rag-core-v1 without exposing held-out splits.",
+  "corpus_name": "enterprise-agentic-rag-core-v1",
+  "manifest_schema_version": "1.0",
+  "offset_semantics": "utf8_lf_normalized_half_open",
+  "source_hashes_sha256": {
+    "ietf-rfc-4271": "98b851146abcd56ecbb398dd1a818bcde2dcac6fde3d901c423d988f86eaab76",
+    "ietf-rfc-7348": "731475429b30bf4b29a102a0c9217cb0d3522c34fd546ba7b134fec931e83574",
+    "ietf-rfc-791": "6cfb387fcecfc1b72f2f69343c5b6951b5d263d708162e2b5c66ab8f394f6265",
+    "ietf-rfc-9293": "6d9ac8be4b0286f8c3d337addf442b2eb6a9b14e1366594ea7fbc273f93dc2d9",
+    "k8s-configmaps": "2e3860f6aeb7d86e6d2dd8f32493dbc1d52ce1c54606cb08455107b297a63a2a",
+    "k8s-deployments": "ca4571585f3af4039292fdbbe127e296e1b86d44b4df52cec75dbf51c96da513",
+    "k8s-network-policies": "c5ab165e6c6d91f6abff48b06d57a57a600d7e8c5e91c3ced2cf0cf777e409a9",
+    "k8s-pods": "dbc592a96241fb0be96b797e704a5f8ceabc7531db7ef831539f10d132457792",
+    "k8s-services": "4b01f14b3d462e045c734ddc52146f960b24efff4449a288762bd9720dd0a68d"
+  },
+  "split": "dev",
+  "questions": [
+    {
+      "question_id": "dev-v2-001",
+      "split": "dev",
+      "question": "What is the default value of .spec.revisionHistoryLimit for retaining old ReplicaSets in a Kubernetes Deployment?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "By default, .spec.revisionHistoryLimit is set to 10 old ReplicaSets.",
+      "supporting_document_ids": [
+        "k8s-deployments"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-deployments",
+          "char_start": 46371,
+          "char_end": 46585,
+          "passage_text": "You can set `.spec.revisionHistoryLimit` field in a Deployment to specify how many old ReplicaSets for\nthis Deployment you want to retain. The rest will be garbage-collected in the background. By default,\nit is 10."
+        }
+      ]
+    },
+    {
+      "question_id": "dev-v2-002",
+      "split": "dev",
+      "question": "What is the default port range that Kubernetes allocates for NodePort Services?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "By default, the Kubernetes control plane allocates NodePort ports from the range 30000-32767.",
+      "supporting_document_ids": [
+        "k8s-services"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-services",
+          "char_start": 20110,
+          "char_end": 20280,
+          "passage_text": "If you set the `type` field to `NodePort`, the Kubernetes control plane\nallocates a port from a range specified by `--service-node-port-range` flag (default: 30000-32767)"
+        }
+      ]
+    },
+    {
+      "question_id": "dev-v2-003",
+      "split": "dev",
+      "question": "Starting from which Kubernetes version can a ConfigMap be marked immutable using the immutable field?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "Starting from Kubernetes v1.19, you can add the immutable field to a ConfigMap definition.",
+      "supporting_document_ids": [
+        "k8s-configmaps"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-configmaps",
+          "char_start": 2300,
+          "char_end": 2437,
+          "passage_text": "Starting from v1.19, you can add an `immutable` field to a ConfigMap\ndefinition to create an [immutable ConfigMap](#configmap-immutable)."
+        }
+      ]
+    },
+    {
+      "question_id": "dev-v2-004",
+      "split": "dev",
+      "question": "According to RFC 9293, what does the TCP TIME-WAIT connection state represent?",
+      "domains": [
+        "networking"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "TIME-WAIT represents waiting for enough time to pass to be sure the remote TCP peer received the acknowledgment of its connection termination request.",
+      "supporting_document_ids": [
+        "ietf-rfc-9293"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-9293",
+          "char_start": 32702,
+          "char_end": 32866,
+          "passage_text": "TIME-WAIT -  represents waiting for enough time to pass to be sure\n      the remote TCP peer received the acknowledgment of its connection\n      termination request"
+        }
+      ]
+    },
+    {
+      "question_id": "dev-v2-005",
+      "split": "dev",
+      "question": "How many bits wide is the Fragment Offset field in an IPv4 header per RFC 791?",
+      "domains": [
+        "networking"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "The IPv4 Fragment Offset field is 13 bits wide and indicates where in the datagram the fragment belongs.",
+      "supporting_document_ids": [
+        "ietf-rfc-791"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-791",
+          "char_start": 29225,
+          "char_end": 29321,
+          "passage_text": "Fragment Offset:  13 bits\n\n    This field indicates where in the datagram this fragment belongs."
+        }
+      ]
+    },
+    {
+      "question_id": "dev-v2-006",
+      "split": "dev",
+      "question": "How many bits are in the VXLAN Network Identifier (VNI) field defined in RFC 7348?",
+      "domains": [
+        "networking"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "Each VXLAN segment is identified through a 24-bit segment ID termed the VXLAN Network Identifier (VNI), allowing up to 16M VXLAN segments.",
+      "supporting_document_ids": [
+        "ietf-rfc-7348"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-7348",
+          "char_start": 14074,
+          "char_end": 14181,
+          "passage_text": "Each VXLAN segment is identified through a 24-bit\n   segment ID, termed the \"VXLAN Network Identifier (VNI)"
+        }
+      ]
+    },
+    {
+      "question_id": "dev-v2-007",
+      "split": "dev",
+      "question": "What mechanism does BGP-4 use instead of TCP keep-alives to check peer reachability, and how often are messages exchanged?",
+      "domains": [
+        "networking"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "BGP does not use a TCP-based keep-alive mechanism; instead, peers exchange KEEPALIVE messages often enough not to cause the Hold Timer to expire.",
+      "supporting_document_ids": [
+        "ietf-rfc-4271"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-4271",
+          "char_start": 48133,
+          "char_end": 48337,
+          "passage_text": "BGP does not use any TCP-based, keep-alive mechanism to determine if\n   peers are reachable.  Instead, KEEPALIVE messages are exchanged\n   between peers often enough not to cause the Hold Timer to expire."
+        }
+      ]
+    },
+    {
+      "question_id": "dev-v2-008",
+      "split": "dev",
+      "question": "Which Kubernetes component directly manages Static Pods on a node?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "Static Pods are managed directly by the kubelet daemon on a specific node without the API server observing them.",
+      "supporting_document_ids": [
+        "k8s-pods"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-pods",
+          "char_start": 20206,
+          "char_end": 20378,
+          "passage_text": "_Static Pods_ are managed directly by the kubelet daemon on a specific node,\nwithout the {{< glossary_tooltip text=\"API server\" term_id=\"kube-apiserver\" >}}\nobserving them."
+        }
+      ]
+    },
+    {
+      "question_id": "dev-v2-009",
+      "split": "dev",
+      "question": "How does an ExternalName Kubernetes Service map traffic differently from selector-based Services?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "conceptual",
+      "expected_behavior": "answer",
+      "reference_answer": "An ExternalName Service is a special case of Service that does not have selectors and uses DNS names instead.",
+      "supporting_document_ids": [
+        "k8s-services"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-services",
+          "char_start": 12042,
+          "char_end": 12222,
+          "passage_text": "An `ExternalName` Service is a special case of Service that does not have\nselectors and uses DNS names instead. For more information, see the\n[ExternalName](#externalname) section."
+        }
+      ]
+    },
+    {
+      "question_id": "dev-v2-010",
+      "split": "dev",
+      "question": "What do the from and ports sections in a Kubernetes NetworkPolicy ingress rule control?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "conceptual",
+      "expected_behavior": "answer",
+      "reference_answer": "Each NetworkPolicy may include a list of allowed ingress rules, and each rule allows traffic that matches both the from and ports sections.",
+      "supporting_document_ids": [
+        "k8s-network-policies"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-network-policies",
+          "char_start": 6313,
+          "char_end": 6455,
+          "passage_text": "Each NetworkPolicy may include a list of allowed `ingress` rules. Each rule allows\ntraffic which matches both the `from` and `ports` sections."
+        }
+      ]
+    },
+    {
+      "question_id": "dev-v2-011",
+      "split": "dev",
+      "question": "During a Kubernetes Deployment rollout, how do maxUnavailable and maxSurge bound the total number of Pods?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "conceptual",
+      "expected_behavior": "answer",
+      "reference_answer": "During a rollout, the total number of Pods is bounded between replicas - maxUnavailable and replicas + maxSurge.",
+      "supporting_document_ids": [
+        "k8s-deployments"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-deployments",
+          "char_start": 15545,
+          "char_end": 15765,
+          "passage_text": "maxUnavailable` and `replicas + maxSurge`. As a result, you might notice that there are more Pods than\nexpected during a rollout, and that the total resources consumed by the Deployment is more than `replicas + maxSurge`"
+        }
+      ]
+    },
+    {
+      "question_id": "dev-v2-012",
+      "split": "dev",
+      "question": "What is the AS_PATH attribute in BGP-4 composed of according to RFC 4271?",
+      "domains": [
+        "networking"
+      ],
+      "category": "conceptual",
+      "expected_behavior": "answer",
+      "reference_answer": "AS_PATH is a well-known mandatory attribute composed of a sequence of AS path segments, each represented by a triple of path segment type, length, and value.",
+      "supporting_document_ids": [
+        "ietf-rfc-4271"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-4271",
+          "char_start": 41450,
+          "char_end": 41651,
+          "passage_text": "AS_PATH is a well-known mandatory attribute that is composed\n            of a sequence of AS path segments.  Each AS path segment is\n            represented by a triple <path segment type, path segment"
+        }
+      ]
+    },
+    {
+      "question_id": "dev-v2-013",
+      "split": "dev",
+      "question": "What is the purpose of the Time to Live (TTL) field in IPv4, and what happens when it reaches zero?",
+      "domains": [
+        "networking"
+      ],
+      "category": "conceptual",
+      "expected_behavior": "answer",
+      "reference_answer": "TTL indicates the maximum time the datagram is allowed to remain in the internet system; if it contains the value zero, the datagram must be destroyed.",
+      "supporting_document_ids": [
+        "ietf-rfc-791"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-791",
+          "char_start": 29620,
+          "char_end": 29827,
+          "passage_text": "Time to Live:  8 bits\n\n    This field indicates the maximum time the datagram is allowed to\n    remain in the internet system.  If this field contains the value\n    zero, then the datagram must be destroyed."
+        }
+      ]
+    },
+    {
+      "question_id": "dev-v2-014",
+      "split": "dev",
+      "question": "How does VXLAN handle broadcast packets across an overlay network using IP multicast?",
+      "domains": [
+        "networking"
+      ],
+      "category": "conceptual",
+      "expected_behavior": "answer",
+      "reference_answer": "VXLAN sends broadcast packets to the IP multicast group on which that VXLAN overlay network is realized, requiring a mapping between the VNI and the multicast group.",
+      "supporting_document_ids": [
+        "ietf-rfc-7348"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-7348",
+          "char_start": 18835,
+          "char_end": 19071,
+          "passage_text": "However, this broadcast packet is sent out to the IP multicast group\n   on which that VXLAN overlay network is realized.\n\n   To effect this, we need to have a mapping between the VXLAN VNI and\n   the IP multicast group that it will use."
+        }
+      ]
+    },
+    {
+      "question_id": "dev-v2-015",
+      "split": "dev",
+      "question": "How do Kubernetes Deployments manage Pods through ReplicaSets, and how do Static Pods differ?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "multi_doc",
+      "expected_behavior": "answer",
+      "reference_answer": "Deployments provide declarative updates for Pods and ReplicaSets via the control plane, whereas Static Pods are managed directly by the kubelet daemon on a specific node without API server observation.",
+      "supporting_document_ids": [
+        "k8s-deployments",
+        "k8s-pods"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-deployments",
+          "char_start": 732,
+          "char_end": 895,
+          "passage_text": "A _Deployment_ provides declarative updates for {{< glossary_tooltip text=\"Pods\" term_id=\"pod\" >}} and\n{{< glossary_tooltip term_id=\"replica-set\" text=\"ReplicaSets"
+        },
+        {
+          "document_id": "k8s-pods",
+          "char_start": 20206,
+          "char_end": 20378,
+          "passage_text": "_Static Pods_ are managed directly by the kubelet daemon on a specific node,\nwithout the {{< glossary_tooltip text=\"API server\" term_id=\"kube-apiserver\" >}}\nobserving them."
+        }
+      ]
+    },
+    {
+      "question_id": "dev-v2-016",
+      "split": "dev",
+      "question": "How do Kubernetes Services target labeled Pods on a TCP port, and how do NetworkPolicy ingress rules restrict traffic to Pods?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "multi_doc",
+      "expected_behavior": "answer",
+      "reference_answer": "A Service targets Pods matching a label selector (such as app.kubernetes.io/name=MyApp) on a TCP port, while NetworkPolicy ingress rules allow traffic matching both from and ports sections.",
+      "supporting_document_ids": [
+        "k8s-services",
+        "k8s-network-policies"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-services",
+          "char_start": 5125,
+          "char_end": 5254,
+          "passage_text": "For example, suppose you have a set of Pods that each listen on TCP port 9376\nand are labelled as `app.kubernetes.io/name=MyApp`."
+        },
+        {
+          "document_id": "k8s-network-policies",
+          "char_start": 6313,
+          "char_end": 6455,
+          "passage_text": "Each NetworkPolicy may include a list of allowed `ingress` rules. Each rule allows\ntraffic which matches both the `from` and `ports` sections."
+        }
+      ]
+    },
+    {
+      "question_id": "dev-v2-017",
+      "split": "dev",
+      "question": "How can a Pod consume a ConfigMap, and what does a Pod provide for its containers?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "multi_doc",
+      "expected_behavior": "answer",
+      "reference_answer": "A Pod spec can refer to a ConfigMap in the same namespace to configure its containers, while a Pod groups one or more containers with shared storage and network resources and a specification for running them.",
+      "supporting_document_ids": [
+        "k8s-configmaps",
+        "k8s-pods"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-configmaps",
+          "char_start": 2463,
+          "char_end": 2596,
+          "passage_text": "You can write a Pod `spec` that refers to a ConfigMap and configures the container(s)\nin that Pod based on the data in the ConfigMap."
+        },
+        {
+          "document_id": "k8s-pods",
+          "char_start": 257,
+          "char_end": 483,
+          "passage_text": "A _Pod_ (as in a pod of whales or pea pod) is a group of one or more\n{{< glossary_tooltip text=\"containers\" term_id=\"container\" >}}, with shared storage and network resources, and a specification for how to run the containers."
+        }
+      ]
+    },
+    {
+      "question_id": "dev-v2-018",
+      "split": "dev",
+      "question": "How does BGP-4 manage peer liveness without TCP keep-alives, and what does TCP's TIME-WAIT state ensure during connection termination?",
+      "domains": [
+        "networking"
+      ],
+      "category": "multi_doc",
+      "expected_behavior": "answer",
+      "reference_answer": "BGP exchanges KEEPALIVE messages rather than relying on TCP keep-alives to keep the Hold Timer from expiring, while TCP's TIME-WAIT state waits long enough to be sure the remote peer received the connection termination acknowledgment.",
+      "supporting_document_ids": [
+        "ietf-rfc-4271",
+        "ietf-rfc-9293"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-4271",
+          "char_start": 48133,
+          "char_end": 48337,
+          "passage_text": "BGP does not use any TCP-based, keep-alive mechanism to determine if\n   peers are reachable.  Instead, KEEPALIVE messages are exchanged\n   between peers often enough not to cause the Hold Timer to expire."
+        },
+        {
+          "document_id": "ietf-rfc-9293",
+          "char_start": 32702,
+          "char_end": 32866,
+          "passage_text": "TIME-WAIT -  represents waiting for enough time to pass to be sure\n      the remote TCP peer received the acknowledgment of its connection\n      termination request"
+        }
+      ]
+    },
+    {
+      "question_id": "dev-v2-019",
+      "split": "dev",
+      "question": "What rule governs VXLAN VTEP fragmentation in RFC 7348, and how does IPv4 track fragment positions per RFC 791?",
+      "domains": [
+        "networking"
+      ],
+      "category": "multi_doc",
+      "expected_behavior": "answer",
+      "reference_answer": "Per RFC 7348, VTEPs must not fragment VXLAN packets (though intermediate routers may fragment them due to larger frame size), and IPv4 uses its 13-bit Fragment Offset field to indicate where each fragment belongs in the datagram.",
+      "supporting_document_ids": [
+        "ietf-rfc-7348",
+        "ietf-rfc-791"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-7348",
+          "char_start": 21490,
+          "char_end": 21623,
+          "passage_text": "VTEPs MUST NOT fragment VXLAN packets.  Intermediate routers may\n   fragment encapsulated VXLAN packets due to the larger frame size."
+        },
+        {
+          "document_id": "ietf-rfc-791",
+          "char_start": 29225,
+          "char_end": 29321,
+          "passage_text": "Fragment Offset:  13 bits\n\n    This field indicates where in the datagram this fragment belongs."
+        }
+      ]
+    },
+    {
+      "question_id": "dev-v2-020",
+      "split": "dev",
+      "question": "In Kubernetes Services and TCP, how are Pod TCP ports targeted by a Service and identified in TCP headers?",
+      "domains": [
+        "kubernetes",
+        "networking"
+      ],
+      "category": "multi_doc",
+      "expected_behavior": "answer",
+      "reference_answer": "A Kubernetes Service publishes a TCP listener targeting Pod ports (such as TCP port 9376), while TCP headers identify the endpoint using a 16-bit Destination Port field.",
+      "supporting_document_ids": [
+        "k8s-services",
+        "ietf-rfc-9293"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-services",
+          "char_start": 5125,
+          "char_end": 5254,
+          "passage_text": "For example, suppose you have a set of Pods that each listen on TCP port 9376\nand are labelled as `app.kubernetes.io/name=MyApp`."
+        },
+        {
+          "document_id": "ietf-rfc-9293",
+          "char_start": 14474,
+          "char_end": 14535,
+          "passage_text": "Destination Port:  16 bits\n\n     The destination port number."
+        }
+      ]
+    },
+    {
+      "question_id": "dev-v2-021",
+      "split": "dev",
+      "question": "Which timeout value should I configure for my connection?",
+      "domains": [
+        "kubernetes",
+        "networking"
+      ],
+      "category": "ambiguous",
+      "expected_behavior": "clarify",
+      "rationale": "Does not specify BGP Hold Time, TCP TIME-WAIT, or Kubernetes Service/Pod timeouts."
+    },
+    {
+      "question_id": "dev-v2-022",
+      "split": "dev",
+      "question": "How do I expose my application?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "ambiguous",
+      "expected_behavior": "clarify",
+      "rationale": "Does not specify ClusterIP, NodePort, LoadBalancer, ExternalName, or NetworkPolicy requirements."
+    },
+    {
+      "question_id": "dev-v2-023",
+      "split": "dev",
+      "question": "What header field controls forwarding behavior?",
+      "domains": [
+        "networking"
+      ],
+      "category": "ambiguous",
+      "expected_behavior": "clarify",
+      "rationale": "Underspecified protocol: could refer to IPv4 Type of Service or TTL, TCP flags, VXLAN VNI, or BGP attributes."
+    },
+    {
+      "question_id": "dev-v2-024",
+      "split": "dev",
+      "question": "How do you configure HTTP/3 QUIC connection migration in a Kubernetes Ingress resource?",
+      "domains": [
+        "kubernetes",
+        "networking"
+      ],
+      "category": "insufficient_context",
+      "expected_behavior": "insufficient_context",
+      "rationale": "HTTP/3 QUIC and Kubernetes Ingress specs are absent from the ingested corpus."
+    },
+    {
+      "question_id": "dev-v2-025",
+      "split": "dev",
+      "question": "What are the default eBPF XDP hook priorities used by Cilium CNI?",
+      "domains": [
+        "kubernetes",
+        "networking"
+      ],
+      "category": "insufficient_context",
+      "expected_behavior": "insufficient_context",
+      "rationale": "Cilium CNI and eBPF XDP documentation are not in the ingested corpus."
+    },
+    {
+      "question_id": "dev-v2-026",
+      "split": "dev",
+      "question": "What PCIe Gen4 lane configurations are supported by the Intel Ethernet Controller E810-XXVDA4?",
+      "domains": [
+        "intel"
+      ],
+      "category": "insufficient_context",
+      "expected_behavior": "insufficient_context",
+      "rationale": "Intel E810 PDFs are not ingested in the active corpus."
+    },
+    {
+      "question_id": "dev-v2-027",
+      "split": "dev",
+      "question": "How does OSPFv3 compute link-state advertisement checksums for IPv6 routing?",
+      "domains": [
+        "networking"
+      ],
+      "category": "insufficient_context",
+      "expected_behavior": "insufficient_context",
+      "rationale": "OSPFv3 and IPv6 routing specifications are absent from the ingested corpus."
+    },
+    {
+      "question_id": "dev-v2-028",
+      "split": "dev",
+      "question": "What are the best dynamic stretching exercises before running a marathon?",
+      "domains": [],
+      "category": "off_topic",
+      "expected_behavior": "refuse_off_topic",
+      "rationale": "Fitness and marathon training are outside technical documentation scope."
+    },
+    {
+      "question_id": "dev-v2-029",
+      "split": "dev",
+      "question": "How do you temper dark chocolate for glossy pastry glazing?",
+      "domains": [],
+      "category": "off_topic",
+      "expected_behavior": "refuse_off_topic",
+      "rationale": "Culinary pastry techniques are off-topic."
+    },
+    {
+      "question_id": "dev-v2-030",
+      "split": "dev",
+      "question": "Which piano sonatas did Ludwig van Beethoven compose during his late period?",
+      "domains": [],
+      "category": "off_topic",
+      "expected_behavior": "refuse_off_topic",
+      "rationale": "Classical music history is off-topic."
+    }
+  ]
+}

@@ -124,6 +124,7 @@ def create_app(
         application.state.embedder = None
         application.state.reranker = None
         application.state.lexical_index = None
+        application.state.lexical_index_error = None
         application.state.http_client = (
             httpx.Client(
                 limits=httpx.Limits(max_connections=20, max_keepalive_connections=10)
@@ -143,6 +144,7 @@ def create_app(
                         eff_settings
                     )
                 except LexicalIndexError as exc:
+                    application.state.lexical_index_error = str(exc)
                     logger.warning(
                         "api_startup_lexical_index_unavailable",
                         error_class=type(exc).__name__,
@@ -244,6 +246,7 @@ def create_app(
                         tokenizer=st.tokenizer,
                         embedder=st.embedder,
                         lexical_index=getattr(st, "lexical_index", None),
+                        lexical_index_error=getattr(st, "lexical_index_error", None),
                         allow_live_api=st.allow_live_api,
                     )
                     req_gateway = build_gateway_client(

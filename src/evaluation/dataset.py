@@ -126,3 +126,48 @@ def verify_dataset_evidence(
                     f"{q.question_id}: evidence mismatch at "
                     f"[{ep.char_start}, {ep.char_end}) in {ep.document_id!r}"
                 )
+
+
+def validate_category_distribution(
+    dataset: EvaluationDataset,
+    expected_counts: dict[str, int],
+) -> dict[str, int]:
+    """Verify dataset category counts match expected distribution."""
+    actual: dict[str, int] = {}
+    for q in dataset.questions:
+        actual[q.category] = actual.get(q.category, 0) + 1
+    if actual != expected_counts:
+        raise EvaluationError(
+            "Category distribution mismatch: "
+            f"actual={actual} != expected={expected_counts}"
+        )
+    return actual
+
+
+def find_semantic_near_duplicates(
+    dataset_a: EvaluationDataset,
+    dataset_b: EvaluationDataset | None = None,
+    *,
+    embed_fn: Any,
+    threshold: float = 0.88,
+) -> list[tuple[str, str, float]]:
+    """Flag potential semantic near-duplicates as review signals."""
+    qs_a = list(dataset_a.questions)
+    qs_b = list(dataset_b.questions) if dataset_b is not None else qs_a
+    if not qs_a or not qs_b:
+        return []
+
+    vecs_a = embed_fn([q.question for q in qs_a])
+    vecs_b = vecs_a if dataset_b is None else embed_fn([q.question for q in qs_b])
+
+    flagged: list[tuple[str, str, float]] = []
+    for i, qa in enumerate(qs_a):
+        start_j = i + 1 if dataset_b is None else 0
+        for j in range(start_j, len(qs_b)):
+            qb = qs_b[j]
+            if qa.question_id == qb.question_id:
+                continue
+            sim = float(sum(x * y for x, y in zip(vecs_a[i], vecs_b[j], strict=True)))
+            if sim >= threshold:
+                flagged.append((qa.question_id, qb.question_id, round(sim, 4)))
+    return flagged

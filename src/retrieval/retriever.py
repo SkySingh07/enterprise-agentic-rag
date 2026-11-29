@@ -542,6 +542,7 @@ class HybridRetriever:
         *,
         dense_retriever: PineconeRetriever | None = None,
         lexical_index: LocalBM25Index | None = None,
+        lexical_index_error: str | None = None,
         lexical_index_loader: Callable[[], LocalBM25Index] | None = None,
         vector_store: PineconeVectorStore | None = None,
         tokenizer: TokenizerAdapter | None = None,
@@ -560,10 +561,13 @@ class HybridRetriever:
             clock=clock,
         )
         self._lexical_index = lexical_index
+        self._lexical_index_error = lexical_index_error
         self._lexical_loader = lexical_index_loader
         self._index_lock = threading.Lock()
 
     def _get_lexical_index(self, *, deadline: float | None = None) -> LocalBM25Index:
+        if self._lexical_index_error is not None:
+            raise LexicalIndexError(self._lexical_index_error)
         if self._lexical_index is not None:
             return self._lexical_index
         if deadline is not None:
@@ -745,6 +749,7 @@ def build_retriever(
     tokenizer: TokenizerAdapter | None = None,
     embedder: EmbeddingBackend | None = None,
     lexical_index: LocalBM25Index | None = None,
+    lexical_index_error: str | None = None,
     allow_live_api: bool = False,
     clock: Callable[[], float] = time.monotonic,
 ) -> PineconeRetriever | HybridRetriever:
@@ -762,6 +767,7 @@ def build_retriever(
             settings,
             dense_retriever=dense,
             lexical_index=lexical_index,
+            lexical_index_error=lexical_index_error,
             allow_live_api=allow_live_api,
             clock=clock,
         )
