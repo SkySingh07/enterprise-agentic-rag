@@ -32,6 +32,7 @@ from src.gateway.models import (
     GatewayTimeoutError,
     TokenUsage,
 )
+from src.guardrails.models import GuardrailDecision, GuardrailEngineError
 from src.ingestion.models import VectorStoreAuthError
 from src.logging import get_logger
 from src.retrieval.models import (
@@ -93,6 +94,14 @@ class PartialEvaluationTelemetry(BaseModel):
     intent_routing_strategy: str | None = None
     llm_classification_invoked: bool | None = None
     intent_routing_reason: str | None = None
+    guardrail_engine: str | None = None
+    guardrail_stages_executed: tuple[str, ...] | None = None
+    guardrail_decisions: tuple[GuardrailDecision, ...] | None = None
+    quarantined_chunk_count: int | None = None
+    security_latency_ms: float | None = None
+    guardrail_failed_stage: str | None = None
+    guardrail_failure_reason: str | None = None
+    guardrail_llm_calls_used: int | None = None
 
 
 def _to_evaluated_chunks(
@@ -210,6 +219,20 @@ def _normalize_partial_telemetry(
             intent_routing_strategy=partial.intent_routing_strategy,
             llm_classification_invoked=partial.llm_classification_invoked,
             intent_routing_reason=partial.intent_routing_reason,
+            guardrail_engine=partial.guardrail_engine,
+            guardrail_stages_executed=(
+                partial.guardrail_stages_executed
+                if partial.guardrail_stages_executed
+                else None
+            ),
+            guardrail_decisions=(
+                partial.guardrail_decisions if partial.guardrail_decisions else None
+            ),
+            quarantined_chunk_count=partial.quarantined_chunk_count,
+            security_latency_ms=partial.security_latency_ms,
+            guardrail_failed_stage=partial.guardrail_failed_stage,
+            guardrail_failure_reason=partial.guardrail_failure_reason,
+            guardrail_llm_calls_used=partial.guardrail_llm_calls_used,
         )
     # Fallback for custom/mock objects exposing legacy partial attributes
     ret_res = getattr(partial, "retrieval_result", None)
@@ -252,6 +275,8 @@ def _map_baseline_result(result: BaselineRAGResult) -> SystemEvaluationOutput:
         model=result.model,
         token_usage=result.token_usage,
         llm_calls_used=result.llm_calls_used,
+        termination_reason=result.termination_reason,
+        guardrail_decisions=result.guardrail_decisions or None,
     )
 
 
@@ -357,6 +382,7 @@ def _map_agentic_result(result: AgenticRAGResult) -> SystemEvaluationOutput:
         intent_routing_strategy=result.intent_routing_strategy,
         llm_classification_invoked=result.llm_classification_invoked,
         intent_routing_reason=result.intent_routing_reason,
+        guardrail_decisions=result.guardrail_decisions or None,
     )
 
 
@@ -449,6 +475,8 @@ def _classify_exception(
         return ("retrieval_error", "reranker_failure", exc_name, False)
     if isinstance(exc, RetrievalError):
         return ("retrieval_error", "retrieval_failure", exc_name, False)
+    if isinstance(exc, GuardrailEngineError):
+        return ("generation_error", "guardrail_engine_failure", exc_name, False)
     if isinstance(exc, AgentExecutionError):
         return ("generation_error", "agent_execution_failure", exc_name, False)
     if isinstance(exc, (BaselineError, GatewayError)):
@@ -493,6 +521,8 @@ def _build_config_snapshot(
         portkey_max_retries=settings.portkey_max_retries,
         portkey_retry_base_delay_seconds=settings.portkey_retry_base_delay_seconds,
         portkey_cache_enabled=settings.portkey_cache_enabled,
+        guardrails_enabled=settings.guardrails_enabled,
+        guardrails_use_nemo_runtime=settings.guardrails_use_nemo_runtime,
         allow_live_api=allow_live_api,
     )
 
@@ -702,6 +732,62 @@ class EvaluationRunner:
                             else None
                         )
                     ),
+                    guardrail_engine=(
+                        extra_partial.guardrail_engine
+                        if extra_partial is not None
+                        else (
+                            out.guardrail_decisions[0].engine
+                            if out.guardrail_decisions
+                            else None
+                        )
+                    ),
+                    guardrail_stages_executed=(
+                        extra_partial.guardrail_stages_executed
+                        if extra_partial is not None
+                        else (
+                            tuple(d.stage for d in out.guardrail_decisions)
+                            if out.guardrail_decisions
+                            else None
+                        )
+                    ),
+                    guardrail_decisions=(
+                        out.guardrail_decisions
+                        if out.guardrail_decisions is not None
+                        else (
+                            extra_partial.guardrail_decisions
+                            if extra_partial is not None
+                            else None
+                        )
+                    ),
+                    quarantined_chunk_count=(
+                        extra_partial.quarantined_chunk_count
+                        if extra_partial is not None
+                        else None
+                    ),
+                    security_latency_ms=(
+                        extra_partial.security_latency_ms
+                        if extra_partial is not None
+                        else None
+                    ),
+                    guardrail_failed_stage=(
+                        extra_partial.guardrail_failed_stage
+                        if extra_partial is not None
+                        else None
+                    ),
+                    guardrail_failure_reason=(
+                        extra_partial.guardrail_failure_reason
+                        if extra_partial is not None
+                        else None
+                    ),
+                    guardrail_llm_calls_used=(
+                        extra_partial.guardrail_llm_calls_used
+                        if extra_partial is not None
+                        else (
+                            sum(d.llm_calls_used for d in out.guardrail_decisions)
+                            if out.guardrail_decisions
+                            else None
+                        )
+                    ),
                 )
                 records.append(record)
                 completed_count += 1
@@ -829,6 +915,40 @@ class EvaluationRunner:
                         ),
                         intent_routing_reason=(
                             partial.intent_routing_reason
+                            if partial is not None
+                            else None
+                        ),
+                        guardrail_engine=(
+                            partial.guardrail_engine if partial is not None else None
+                        ),
+                        guardrail_stages_executed=(
+                            partial.guardrail_stages_executed
+                            if partial is not None
+                            else None
+                        ),
+                        guardrail_decisions=(
+                            partial.guardrail_decisions if partial is not None else None
+                        ),
+                        quarantined_chunk_count=(
+                            partial.quarantined_chunk_count
+                            if partial is not None
+                            else None
+                        ),
+                        security_latency_ms=(
+                            partial.security_latency_ms if partial is not None else None
+                        ),
+                        guardrail_failed_stage=(
+                            partial.guardrail_failed_stage
+                            if partial is not None
+                            else None
+                        ),
+                        guardrail_failure_reason=(
+                            partial.guardrail_failure_reason
+                            if partial is not None
+                            else None
+                        ),
+                        guardrail_llm_calls_used=(
+                            partial.guardrail_llm_calls_used
                             if partial is not None
                             else None
                         ),

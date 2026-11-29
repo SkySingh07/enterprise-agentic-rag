@@ -12,9 +12,14 @@ from config.guardrails.actions import (
     check_retrieval_safety,
 )
 from config.settings import Settings
-from src.guardrails.models import GuardrailDecision, GuardrailEngine
+from src.guardrails.models import (
+    GuardrailDecision,
+    GuardrailEngine,
+    GuardrailEngineError,
+)
 from src.logging import get_logger
 from src.retrieval.models import RetrievedChunk
+from src.telemetry import get_active_telemetry
 
 logger = get_logger(__name__)
 
@@ -47,21 +52,29 @@ class GuardrailsService:
         try:
             from nemoguardrails import RailsConfig
         except ImportError as exc:
-            raise RuntimeError(
+            raise GuardrailEngineError(
                 "guardrails_use_nemo_runtime=True requires `nemoguardrails` "
                 "(`uv sync --extra guardrails`)"
             ) from exc
 
         if not self._config_dir.is_dir():
-            raise FileNotFoundError(
+            raise GuardrailEngineError(
                 f"Guardrails config directory not found: {self._config_dir}"
             )
-        self._rails_config = RailsConfig.from_path(str(self._config_dir))
-        self._engine = "nemo_rails"
+        try:
+            self._rails_config = RailsConfig.from_path(str(self._config_dir))
+        except Exception as exc:
+            raise GuardrailEngineError(
+                f"Failed to load NeMo RailsConfig ({type(exc).__name__})"
+            ) from exc
+        # RailsConfig.from_path() validates YAML/Colang only; deterministic_actions
+        # actually executes checks without LLMRails event-loop/LLM coupling.
+        self._engine = "deterministic_actions"
         logger.info(
-            "nemo_guardrails_config_loaded",
+            "nemo_guardrails_config_validated",
             config_dir=str(self._config_dir),
             flows_configured=bool(self._rails_config),
+            execution_engine=self._engine,
         )
 
     def check_input(self, question: str) -> GuardrailDecision:
@@ -70,7 +83,25 @@ class GuardrailsService:
             return GuardrailDecision(
                 stage="input", allowed=True, engine="disabled", llm_calls_used=0
             )
-        res = check_input_safety(question)
+        try:
+            res = check_input_safety(question)
+        except Exception as exc:
+            telemetry = get_active_telemetry()
+            if telemetry is not None:
+                telemetry.record_guardrail_failure(
+                    stage="input",
+                    engine=self._engine,
+                    error_class=type(exc).__name__,
+                )
+            logger.error(
+                "guardrail_engine_failed",
+                stage="input",
+                engine=self._engine,
+                error_class=type(exc).__name__,
+            )
+            raise GuardrailEngineError(
+                f"Input guardrail execution failed ({type(exc).__name__})"
+            ) from exc
         decision = GuardrailDecision(
             stage="input",
             allowed=bool(res["allowed"]),
@@ -96,7 +127,25 @@ class GuardrailsService:
             return tuple(chunks), GuardrailDecision(
                 stage="retrieval", allowed=True, engine="disabled", llm_calls_used=0
             )
-        res = check_retrieval_safety(chunks)
+        try:
+            res = check_retrieval_safety(chunks)
+        except Exception as exc:
+            telemetry = get_active_telemetry()
+            if telemetry is not None:
+                telemetry.record_guardrail_failure(
+                    stage="retrieval",
+                    engine=self._engine,
+                    error_class=type(exc).__name__,
+                )
+            logger.error(
+                "guardrail_engine_failed",
+                stage="retrieval",
+                engine=self._engine,
+                error_class=type(exc).__name__,
+            )
+            raise GuardrailEngineError(
+                f"Retrieval guardrail execution failed ({type(exc).__name__})"
+            ) from exc
         quarantined = set(res.get("quarantined_ids", ()))
         clean_chunks = tuple(ch for ch in chunks if ch.vector_id not in quarantined)
         decision = GuardrailDecision(
@@ -123,7 +172,25 @@ class GuardrailsService:
             return GuardrailDecision(
                 stage="output", allowed=True, engine="disabled", llm_calls_used=0
             )
-        res = check_output_safety(answer_text)
+        try:
+            res = check_output_safety(answer_text)
+        except Exception as exc:
+            telemetry = get_active_telemetry()
+            if telemetry is not None:
+                telemetry.record_guardrail_failure(
+                    stage="output",
+                    engine=self._engine,
+                    error_class=type(exc).__name__,
+                )
+            logger.error(
+                "guardrail_engine_failed",
+                stage="output",
+                engine=self._engine,
+                error_class=type(exc).__name__,
+            )
+            raise GuardrailEngineError(
+                f"Output guardrail execution failed ({type(exc).__name__})"
+            ) from exc
         decision = GuardrailDecision(
             stage="output",
             allowed=bool(res["allowed"]),

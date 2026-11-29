@@ -50,7 +50,7 @@ def test_guardrails_input_retrieval_output_and_benign_networking() -> None:
     )
     gr = GuardrailsService(settings)
     assert gr.nemo_config_loaded is True
-    assert gr.engine == "nemo_rails"
+    assert gr.engine == "deterministic_actions"
 
     # Benign technical networking queries must pass.
     assert gr.check_input(

@@ -10,6 +10,10 @@ GuardrailStage = Literal["input", "retrieval", "output"]
 GuardrailEngine = Literal["nemo_rails", "deterministic_actions", "disabled"]
 
 
+class GuardrailEngineError(RuntimeError):
+    """Raised when the configured security engine fails to initialize or execute."""
+
+
 class GuardrailDecision(BaseModel):
     """Sanitized guardrail decision recorded in execution telemetry."""
 

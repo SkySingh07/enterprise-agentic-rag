@@ -10,6 +10,7 @@ from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field
 from src.baseline.models import CitationReference
 from src.evaluation.models import DatasetSplit
 from src.gateway.models import TokenUsage
+from src.guardrails.models import GuardrailDecision
 from src.ingestion.models import Domain
 
 SystemId = Literal[
@@ -96,6 +97,7 @@ class SystemEvaluationOutput(BaseModel):
     intent_routing_strategy: str | None = None
     llm_classification_invoked: bool | None = None
     intent_routing_reason: str | None = None
+    guardrail_decisions: tuple[GuardrailDecision, ...] | None = None
 
 
 class QuestionEvaluationRecord(BaseModel):
@@ -148,6 +150,14 @@ class QuestionEvaluationRecord(BaseModel):
     intent_routing_strategy: str | None = None
     llm_classification_invoked: bool | None = None
     intent_routing_reason: str | None = None
+    guardrail_engine: str | None = None
+    guardrail_stages_executed: tuple[str, ...] | None = None
+    guardrail_decisions: tuple[GuardrailDecision, ...] | None = None
+    quarantined_chunk_count: int | None = Field(default=None, ge=0)
+    security_latency_ms: float | None = Field(default=None, ge=0.0)
+    guardrail_failed_stage: str | None = None
+    guardrail_failure_reason: str | None = None
+    guardrail_llm_calls_used: int | None = Field(default=None, ge=0)
     failure_category: str | None = None
     failure_diagnostic: str | None = None
 
@@ -183,6 +193,8 @@ class EvaluationRunConfigSnapshot(BaseModel):
     portkey_max_retries: int | None = None
     portkey_retry_base_delay_seconds: float | None = None
     portkey_cache_enabled: bool | None = None
+    guardrails_enabled: bool | None = None
+    guardrails_use_nemo_runtime: bool | None = None
     allow_live_api: bool
 
 

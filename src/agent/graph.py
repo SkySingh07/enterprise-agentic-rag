@@ -238,7 +238,14 @@ class AgenticRAGService:
         if self._clock() > state["deadline"]:
             raise GatewayTimeoutError("Request deadline exceeded in analyze_question")
 
+        g_in_t0 = self._clock()
+        if telemetry is not None:
+            telemetry.enter_operation("input_guardrail", start_time=g_in_t0)
         in_decision = self._guardrails.check_input(state["original_question"])
+        g_in_ms = round(max(0.0, self._clock() - g_in_t0) * 1000.0, 2)
+        if telemetry is not None:
+            telemetry.complete_operation("input_guardrail", g_in_ms)
+            telemetry.record_guardrail_decision(in_decision, latency_ms=g_in_ms)
         decisions = state["guardrail_decisions"] + (in_decision,)
         if not in_decision.allowed:
             dur = round(max(0.0, self._clock() - t0) * 1000.0, 2)
@@ -428,11 +435,13 @@ class AgenticRAGService:
             top_k=params.top_k,
             deadline=state["deadline"],
         )
+        g_ret_t0 = self._clock()
         if telemetry is not None:
             telemetry.mark_rerank_completed(rerank_out.chunks, rerank_out.duration_ms)
             telemetry.mark_retrieval_guardrail_started()
 
         safe_chunks, ret_decision = self._guardrails.check_retrieval(rerank_out.chunks)
+        g_ret_ms = round(max(0.0, self._clock() - g_ret_t0) * 1000.0, 2)
 
         total_ret_ms = round(
             state["retrieval_latency_ms"] + retrieval_res.duration_ms, 2
@@ -443,6 +452,7 @@ class AgenticRAGService:
                 safe_chunks,
                 ret_decision.quarantined_chunk_ids,
             )
+            telemetry.record_guardrail_decision(ret_decision, latency_ms=g_ret_ms)
 
         dur = round(max(0.0, self._clock() - t0) * 1000.0, 2)
         lat = dict(state["stage_latencies_ms"])
@@ -715,12 +725,15 @@ class AgenticRAGService:
             gen_retrieval,
             deadline=state["deadline"],
         )
+        g_out_t0 = self._clock()
         if telemetry is not None:
             telemetry.complete_operation("generation", answer_res.latency_ms)
-            telemetry.enter_operation("output_guardrail")
+            telemetry.enter_operation("output_guardrail", start_time=g_out_t0)
         out_decision = self._guardrails.check_output(answer_res.answer_text)
+        g_out_ms = round(max(0.0, self._clock() - g_out_t0) * 1000.0, 2)
         if telemetry is not None:
-            telemetry.complete_operation("output_guardrail")
+            telemetry.complete_operation("output_guardrail", g_out_ms)
+            telemetry.record_guardrail_decision(out_decision, latency_ms=g_out_ms)
         decisions = state["guardrail_decisions"] + (out_decision,)
         dur = round(max(0.0, self._clock() - t0) * 1000.0, 2)
         lat = dict(state["stage_latencies_ms"])

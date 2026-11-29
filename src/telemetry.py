@@ -19,6 +19,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.gateway.models import GatewayAuthError, GatewayBudgetError, TokenUsage
+from src.guardrails.models import GuardrailDecision
 from src.retrieval.models import RetrievalResult, RetrievedChunk
 
 TokenAccountingStatus = Literal["none", "complete", "partial", "unknown"]
@@ -131,6 +132,14 @@ class ExecutionTelemetrySnapshot(BaseModel):
     intent_routing_strategy: str | None = None
     llm_classification_invoked: bool | None = None
     intent_routing_reason: str | None = None
+    guardrail_engine: str | None = None
+    guardrail_stages_executed: tuple[str, ...] = ()
+    guardrail_decisions: tuple[GuardrailDecision, ...] = ()
+    quarantined_chunk_count: int | None = None
+    security_latency_ms: float | None = None
+    guardrail_failed_stage: str | None = None
+    guardrail_failure_reason: str | None = None
+    guardrail_llm_calls_used: int | None = None
 
 
 _ACTIVE_TELEMETRY: ContextVar[ExecutionTelemetryTracker | None] = ContextVar(
@@ -228,6 +237,13 @@ class ExecutionTelemetryTracker:
         self._intent_routing_strategy: str | None = None
         self._llm_classification_invoked: bool | None = None
         self._intent_routing_reason: str | None = None
+        self._guardrail_engine: str | None = None
+        self._guardrail_stages_executed: list[str] = []
+        self._guardrail_decisions: list[GuardrailDecision] = []
+        self._security_latency_ms: float | None = None
+        self._guardrail_failed_stage: str | None = None
+        self._guardrail_failure_reason: str | None = None
+        self._guardrail_llm_calls_used: int | None = None
 
     def enter_node(self, node_name: str) -> None:
         self._active_node = node_name
@@ -309,13 +325,17 @@ class ExecutionTelemetryTracker:
         self._rerank_latency_ms = round(prev_ms + max(0.0, duration_ms), 2)
         self.complete_operation("rerank", duration_ms)
 
-    def mark_retrieval_guardrail_started(self) -> None:
-        self.enter_operation("retrieval_guardrail")
+    def mark_retrieval_guardrail_started(
+        self, *, start_time: float | None = None
+    ) -> None:
+        self.enter_operation("retrieval_guardrail", start_time=start_time)
 
     def mark_retrieval_guardrail_completed(
         self,
         approved_chunks: Sequence[RetrievedChunk],
         quarantined_ids: Sequence[str],
+        *,
+        duration_ms: float | None = None,
     ) -> None:
         self._retrieval_guardrail_ran = True
         self._guardrail_approved_chunks = tuple(approved_chunks)
@@ -325,7 +345,7 @@ class ExecutionTelemetryTracker:
             self._raw_retrieved_map = {
                 k: v for k, v in self._raw_retrieved_map.items() if k not in q_set
             }
-        self.complete_operation("retrieval_guardrail")
+        self.complete_operation("retrieval_guardrail", duration_ms=duration_ms)
 
     def record_selected_context(self, chunks: Sequence[RetrievedChunk]) -> None:
         self._selected_context_chunks = tuple(chunks)
@@ -530,6 +550,32 @@ class ExecutionTelemetryTracker:
         self._llm_classification_invoked = llm_invoked
         self._intent_routing_reason = reason
 
+    def record_guardrail_decision(
+        self,
+        decision: GuardrailDecision,
+        *,
+        latency_ms: float | None = None,
+    ) -> None:
+        self._guardrail_engine = decision.engine
+        self._guardrail_stages_executed.append(decision.stage)
+        self._guardrail_decisions.append(decision)
+        prev_calls = self._guardrail_llm_calls_used or 0
+        self._guardrail_llm_calls_used = prev_calls + decision.llm_calls_used
+        if latency_ms is not None:
+            prev_ms = self._security_latency_ms or 0.0
+            self._security_latency_ms = round(prev_ms + max(0.0, latency_ms), 2)
+
+    def record_guardrail_failure(
+        self,
+        *,
+        stage: str,
+        engine: str,
+        error_class: str,
+    ) -> None:
+        self._guardrail_engine = engine
+        self._guardrail_failed_stage = stage
+        self._guardrail_failure_reason = error_class
+
     def _compute_token_accounting_status(self) -> TokenAccountingStatus:
         observed_calls = self._llm_calls_with_usage + self._llm_calls_missing_usage
         attempted = (
@@ -620,4 +666,16 @@ class ExecutionTelemetryTracker:
             intent_routing_strategy=self._intent_routing_strategy,
             llm_classification_invoked=self._llm_classification_invoked,
             intent_routing_reason=self._intent_routing_reason,
+            guardrail_engine=self._guardrail_engine,
+            guardrail_stages_executed=tuple(self._guardrail_stages_executed),
+            guardrail_decisions=tuple(self._guardrail_decisions),
+            quarantined_chunk_count=(
+                len(self._quarantined_chunk_ids)
+                if self._retrieval_guardrail_ran
+                else None
+            ),
+            security_latency_ms=self._security_latency_ms,
+            guardrail_failed_stage=self._guardrail_failed_stage,
+            guardrail_failure_reason=self._guardrail_failure_reason,
+            guardrail_llm_calls_used=self._guardrail_llm_calls_used,
         )

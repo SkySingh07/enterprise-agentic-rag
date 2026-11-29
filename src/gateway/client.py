@@ -136,13 +136,7 @@ def _is_explicit_transient_429(
     if _is_quota_exhausted_text(*parts):
         return False
     combined = " ".join(p for p in parts if p).lower()
-    if any(kw in combined for kw in _TRANSIENT_RATE_LIMIT_KEYWORDS):
-        return True
-    if headers is not None:
-        for key in headers:
-            if "ratelimit" in str(key).lower():
-                return True
-    return False
+    return any(kw in combined for kw in _TRANSIENT_RATE_LIMIT_KEYWORDS)
 
 
 def _is_connect_exception(exc: Exception) -> bool:

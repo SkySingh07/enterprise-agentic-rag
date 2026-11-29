@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field
 
 from src.gateway.models import TokenUsage
+from src.guardrails.models import GuardrailDecision
 from src.ingestion.models import Domain
 from src.retrieval.models import RetrievedChunk
 
@@ -103,7 +104,7 @@ class BaselineRAGResult(BaseModel):
     answer_text: str = Field(min_length=1)
     citations: tuple[CitationReference, ...]
     used_citation_ids: tuple[str, ...]
-    namespaces_queried: tuple[str, ...] = Field(min_length=1)
+    namespaces_queried: tuple[str, ...] = ()
     per_namespace_counts: dict[str, int]
     retrieved_chunks: int = Field(ge=0)
     omitted_context_chunks: int = Field(ge=0)
@@ -118,3 +119,5 @@ class BaselineRAGResult(BaseModel):
     llm_calls_used: int = Field(ge=0)
     retrieved_chunk_records: tuple[RetrievedChunk, ...] = ()
     supplied_context_text: str = ""
+    guardrail_decisions: tuple[GuardrailDecision, ...] = ()
+    termination_reason: str | None = None
