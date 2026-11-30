@@ -297,8 +297,12 @@ def test_fast_path_in_domain_uses_two_logical_calls_and_preserves_evidence() -> 
     assert res.intent_routing_strategy == "deterministic_fast_path"
     assert res.llm_classification_invoked is False
     assert res.intent_routing_reason == "conservative_in_domain_match"
-    assert [c.vector_id for c in res.retrieved_chunk_records] == ["c2"]
+    assert [c.vector_id for c in res.retrieved_chunk_records] == ["c1", "c2"]
+    assert [c.vector_id for c in res.citations] == ["c2"]
     assert res.used_citation_ids == ("[S1]",)
+    gen_prompt = gw.invocations[-1][1]["content"]
+    assert "c1" not in gen_prompt
+    assert "NetworkPolicy resources select Pods using podSelector labels." in gen_prompt
     assert snap is not None
     assert snap.intent_routing_strategy == "deterministic_fast_path"
     assert snap.llm_classification_invoked is False
@@ -511,7 +515,11 @@ def test_fast_path_preserves_strict_context_grading_and_rewrite_flow() -> None:
     assert ret.queries[0] == original
     assert ret.queries[1] == "RFC 9293 TCP three-way handshake SYN ACK"
     assert "invalid_chunk_selection" in res.assessment_outcomes
-    assert [c.vector_id for c in res.retrieved_chunk_records] == ["c2"]
+    assert [c.vector_id for c in res.retrieved_chunk_records] == ["c1", "c2"]
+    assert [c.vector_id for c in res.citations] == ["c2"]
+    gen_prompt = gw.invocations[-1][1]["content"]
+    assert "Unrelated TCP overview." not in gen_prompt
+    assert "TCP uses a three-way handshake with SYN, SYN-ACK, and ACK." in gen_prompt
     assert len(gw.invocations) == 4
 
 

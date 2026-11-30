@@ -68,6 +68,7 @@ class AgentGraphState(TypedDict):
     retrieved_candidates: tuple[RetrievedChunk, ...]
     accumulated_candidates: dict[str, RetrievedChunk]
     reranked_chunks: tuple[RetrievedChunk, ...]
+    selected_chunks: tuple[RetrievedChunk, ...]
     context_assessment: ContextAssessmentOutput | None
     retrieval_attempt_count: int
     query_rewrite_count: int

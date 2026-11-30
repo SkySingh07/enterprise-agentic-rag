@@ -43,9 +43,10 @@ def test_generate_answer_rejects_inconsistent_chunk_ids_vs_assessment() -> None:
         "clarification_or_refusal_text": None,
         "retrieved_candidates": (c1, c2),
         "accumulated_candidates": {"c1": c1, "c2": c2},
-        # Inconsistent state: c2 is present in reranked_chunks, but assessment only
+        # Inconsistent state: c2 is present in selected_chunks, but assessment only
         # selected c1.
         "reranked_chunks": (c1, c2),
+        "selected_chunks": (c1, c2),
         "context_assessment": ContextAssessmentOutput(
             relevant_chunk_ids=("c1",),
             context_relevant=True,
@@ -82,6 +83,26 @@ def test_generate_answer_rejects_inconsistent_chunk_ids_vs_assessment() -> None:
     out = svc._node_generate_answer(state)
     assert out["answer_status"] == "insufficient_context"
     assert out["termination_reason"] == "invalid_generation_precondition"
+    assert len(gw.invocations) == 0
+
+    # Also reject selected_chunks outside the current approved reranked_chunks pool.
+    c3 = _chunk("c3", score=0.7)
+    out_unapproved = svc._node_generate_answer(
+        {
+            **state,
+            "reranked_chunks": (c1,),
+            "selected_chunks": (c3,),
+            "context_assessment": ContextAssessmentOutput(
+                relevant_chunk_ids=("c3",),
+                context_relevant=True,
+                evidence_sufficient=True,
+                missing_information="",
+                rationale="Unapproved pool ID.",
+            ),
+        }
+    )
+    assert out_unapproved["answer_status"] == "insufficient_context"
+    assert out_unapproved["termination_reason"] == "invalid_generation_precondition"
     assert len(gw.invocations) == 0
 
 

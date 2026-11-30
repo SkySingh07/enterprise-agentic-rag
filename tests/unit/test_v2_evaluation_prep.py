@@ -118,7 +118,7 @@ def test_v2_dry_run_planning_and_held_out_safeguard(
     assert "retries=0" in out
     assert "cache=False" in out
     assert "logical_gen=48" in out
-    assert "physical_gen_max=48" in out
+    assert "physical_gen_max=66" in out
 
 
 def test_batch_aggregation_compatibility_and_failure_preservation() -> None:

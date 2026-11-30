@@ -448,10 +448,16 @@ def run_evaluate_cli(
         if system == "agentic"
         else selected_count
     )
+    assess_extra_retries = (
+        1 + effective_settings.max_retrieval_retries
+        if system == "agentic" and effective_settings.portkey_max_retries == 0
+        else 0
+    )
     per_q_phys_cap = min(
         effective_settings.max_physical_attempts_per_query,
         (effective_settings.max_llm_calls_per_query if system == "agentic" else 1)
-        * (1 + effective_settings.portkey_max_retries),
+        * (1 + effective_settings.portkey_max_retries)
+        + assess_extra_retries,
     )
     est_phys_gen_calls = selected_count * per_q_phys_cap
     est_sem_uncapped, est_sem_capped = _estimate_semantic_calls(

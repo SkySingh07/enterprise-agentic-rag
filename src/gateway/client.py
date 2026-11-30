@@ -294,6 +294,7 @@ class _BaseGatewayClient:
         model: str,
         messages: Sequence[dict[str, str]],
         effective_deadline: float,
+        max_tokens: int | None = None,
     ) -> GatewayResponse:
         raise NotImplementedError
 
@@ -303,6 +304,9 @@ class _BaseGatewayClient:
         messages: Sequence[dict[str, str]],
         deadline: float | None = None,
         use_cache: bool | None = None,
+        max_tokens: int | None = None,
+        attempt_timeout_seconds: float | None = None,
+        max_retries_override: int | None = None,
     ) -> GatewayResponse:
         """Execute a budget-, deadline-, and retry-bounded chat completion."""
         if not messages:
@@ -359,7 +363,11 @@ class _BaseGatewayClient:
 
         # Consume 1 logical call budget for this logical completion invocation.
         self._calls_used += 1
-        max_retries = self._settings.portkey_max_retries
+        max_retries = (
+            max_retries_override
+            if max_retries_override is not None
+            else self._settings.portkey_max_retries
+        )
         last_exc: GatewayError | None = None
         resp: GatewayResponse | None = None
         call_physical_attempts = 0
@@ -375,13 +383,19 @@ class _BaseGatewayClient:
                 wait_ms = self._request_pacer.wait_for_slot(deadline=effective_deadline)
                 call_pacing_ms += wait_ms
                 self._pacing_latency_ms += wait_ms
+            attempt_deadline = (
+                min(effective_deadline, self._clock() + attempt_timeout_seconds)
+                if attempt_timeout_seconds is not None
+                else effective_deadline
+            )
             try:
                 call_physical_attempts += 1
                 resp = self._invoke_once(
                     transport=transport,
                     model=self._settings.llm_model,
                     messages=messages,
-                    effective_deadline=effective_deadline,
+                    effective_deadline=attempt_deadline,
+                    max_tokens=max_tokens,
                 )
                 break
             except GatewayAuthError:
@@ -441,11 +455,17 @@ class _BaseGatewayClient:
                 self._fallback_count += 1
                 used_fallback = True
                 call_physical_attempts += 1
+                attempt_deadline = (
+                    min(effective_deadline, self._clock() + attempt_timeout_seconds)
+                    if attempt_timeout_seconds is not None
+                    else effective_deadline
+                )
                 resp = self._invoke_once(
                     transport=transport,
                     model=fallback_model,
                     messages=messages,
-                    effective_deadline=effective_deadline,
+                    effective_deadline=attempt_deadline,
+                    max_tokens=max_tokens,
                 )
 
         if resp is None:
@@ -669,6 +689,7 @@ class PortkeyGatewayClient(_BaseGatewayClient):
         model: str,
         messages: Sequence[dict[str, str]],
         effective_deadline: float,
+        max_tokens: int | None = None,
     ) -> GatewayResponse:
         remaining = effective_deadline - self._clock()
         if remaining <= 0.0:
@@ -678,12 +699,17 @@ class PortkeyGatewayClient(_BaseGatewayClient):
             )
         self._physical_attempts += 1
         call_start = self._clock()
+        eff_max_tokens = (
+            max_tokens
+            if max_tokens is not None
+            else self._settings.llm_max_output_tokens
+        )
         try:
             raw_resp = transport.chat.completions.create(
                 model=model,
                 messages=list(messages),
                 temperature=self._settings.llm_temperature,
-                max_tokens=self._settings.llm_max_output_tokens,
+                max_tokens=eff_max_tokens,
                 timeout=remaining,
             )
         except Exception as exc:
@@ -887,6 +913,7 @@ class DirectGeminiGatewayClient(_BaseGatewayClient):
         model: str,
         messages: Sequence[dict[str, str]],
         effective_deadline: float,
+        max_tokens: int | None = None,
     ) -> GatewayResponse:
         remaining = effective_deadline - self._clock()
         if remaining <= 0.0:
@@ -897,11 +924,16 @@ class DirectGeminiGatewayClient(_BaseGatewayClient):
         self._physical_attempts += 1
         call_start = self._clock()
         api_key = self._resolved_api_key or "injected"
+        eff_max_tokens = (
+            max_tokens
+            if max_tokens is not None
+            else self._settings.llm_max_output_tokens
+        )
         payload = {
             "model": model,
             "messages": list(messages),
             "temperature": self._settings.llm_temperature,
-            "max_tokens": self._settings.llm_max_output_tokens,
+            "max_tokens": eff_max_tokens,
         }
         headers = {
             "Authorization": f"Bearer {api_key}",

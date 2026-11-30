@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import time
 from collections.abc import Callable, Sequence
 from contextvars import ContextVar
@@ -21,6 +22,7 @@ from src.agent.models import (
     QuestionAnalysisOutput,
 )
 from src.agent.prompts import (
+    build_chunk_alias_map,
     build_context_assessment_messages,
     build_query_rewrite_messages,
     build_question_analysis_messages,
@@ -55,6 +57,9 @@ _DEFAULT_INSUFFICIENT_TEXT = (
     "Insufficient context was retrieved to answer this question."
 )
 _LANGGRAPH_RECURSION_LIMIT = 20
+_ASSESSMENT_ATTEMPT_TIMEOUT_SECONDS = 10.0
+_ASSESSMENT_GENERATION_RESERVE_SECONDS = 8.0
+_ASSESSMENT_MAX_OUTPUT_TOKENS = 256
 
 
 @dataclass(frozen=True)
@@ -63,6 +68,7 @@ class _RequestRetrievalParams:
     per_namespace_top_k: int | None
     candidate_top_k: int
     top_k: int
+    request_timeout_seconds: float | None = None
 
 
 _REQUEST_PARAMS: ContextVar[_RequestRetrievalParams | None] = ContextVar(
@@ -178,14 +184,37 @@ class AgenticRAGService:
         messages: Sequence[dict[str, str]],
         *,
         deadline: float,
+        max_tokens: int | None = None,
+        attempt_timeout_seconds: float | None = None,
+        max_retries_override: int | None = None,
     ) -> GatewayResponse:
         if self._clock() > deadline:
             raise GatewayTimeoutError("Request deadline exceeded before agent LLM call")
         telemetry = get_active_telemetry()
+        extra_kwargs: dict[str, Any] = {}
+        if (
+            max_tokens is not None
+            or attempt_timeout_seconds is not None
+            or max_retries_override is not None
+        ):
+            sig = inspect.signature(self._gateway.create_chat_completion)
+            if max_tokens is not None and "max_tokens" in sig.parameters:
+                extra_kwargs["max_tokens"] = max_tokens
+            if (
+                attempt_timeout_seconds is not None
+                and "attempt_timeout_seconds" in sig.parameters
+            ):
+                extra_kwargs["attempt_timeout_seconds"] = attempt_timeout_seconds
+            if (
+                max_retries_override is not None
+                and "max_retries_override" in sig.parameters
+            ):
+                extra_kwargs["max_retries_override"] = max_retries_override
         try:
             resp = self._gateway.create_chat_completion(
                 messages=messages,
                 deadline=deadline,
+                **extra_kwargs,
             )
         except Exception as exc:
             if telemetry is not None:
@@ -487,6 +516,7 @@ class AgenticRAGService:
             "retrieved_candidates": retrieval_res.chunks,
             "accumulated_candidates": merged,
             "reranked_chunks": selection.selected_chunks,
+            "selected_chunks": (),
             "context_assessment": None,
             "retrieval_latency_ms": total_ret_ms,
             "rerank_latency_ms": total_rerank_ms,
@@ -513,6 +543,7 @@ class AgenticRAGService:
                 )
             return {
                 "nodes_visited": visited,
+                "selected_chunks": (),
                 "context_assessment": ContextAssessmentOutput(
                     relevant_chunk_ids=(),
                     context_relevant=False,
@@ -523,8 +554,24 @@ class AgenticRAGService:
                 "assessment_outcomes": outcomes,
             }
 
-        if self._clock() > state["deadline"]:
-            raise GatewayTimeoutError("Request deadline exceeded in assess_context")
+        now = self._clock()
+        remaining_total = state["deadline"] - now
+        if remaining_total <= 0.0:
+            raise GatewayTimeoutError(
+                "Request deadline exceeded in assess_context",
+                failure_stage="deadline",
+            )
+        total_budget = self._get_request_params().request_timeout_seconds or float(
+            self._settings.request_timeout_seconds
+        )
+        gen_reserve = min(_ASSESSMENT_GENERATION_RESERVE_SECONDS, total_budget * 0.3)
+        assessment_budget = remaining_total - gen_reserve
+        if assessment_budget <= 0.0:
+            raise GatewayTimeoutError(
+                "Insufficient remaining deadline for context assessment "
+                "while reserving generation budget",
+                failure_stage="deadline",
+            )
         if self._gateway.calls_used >= state["max_logical_llm_calls"]:
             if telemetry is not None:
                 telemetry.set_termination_reason("budget_exhausted_before_assessment")
@@ -534,20 +581,38 @@ class AgenticRAGService:
                 )
             return {
                 "nodes_visited": visited,
+                "selected_chunks": (),
                 "answer_status": "insufficient_context",
                 "termination_reason": "budget_exhausted_before_assessment",
             }
 
+        assessment_deadline = now + assessment_budget
+        attempt_timeout = min(_ASSESSMENT_ATTEMPT_TIMEOUT_SECONDS, assessment_budget)
+        assessment_max_tokens = min(
+            _ASSESSMENT_MAX_OUTPUT_TOKENS, self._settings.llm_max_output_tokens
+        )
         resp = self._call_gateway(
             build_context_assessment_messages(state["original_question"], chunks),
-            deadline=state["deadline"],
+            deadline=assessment_deadline,
+            max_tokens=assessment_max_tokens,
+            attempt_timeout_seconds=attempt_timeout,
+            max_retries_override=1,
         )
         assessment = parse_structured_output(resp.content, ContextAssessmentOutput)
 
-        # Validate grader-selected IDs strictly against current approved chunks.
+        # Validate grader-selected aliases/IDs strictly against current approved chunks.
+        alias_map = build_chunk_alias_map(chunks)
         valid_ids = {ch.vector_id for ch in chunks}
-        dedup_ids = tuple(dict.fromkeys(assessment.relevant_chunk_ids))
-        unknown_ids = [cid for cid in dedup_ids if cid not in valid_ids]
+        resolved_ids: list[str] = []
+        unknown_ids: list[str] = []
+        for raw_id in assessment.relevant_chunk_ids:
+            if raw_id in alias_map:
+                resolved_ids.append(alias_map[raw_id])
+            elif raw_id in valid_ids:
+                resolved_ids.append(raw_id)
+            else:
+                unknown_ids.append(raw_id)
+        dedup_ids = tuple(dict.fromkeys(resolved_ids))
 
         if unknown_ids:
             outcome_label = "invalid_chunk_selection"
@@ -623,7 +688,7 @@ class AgenticRAGService:
         return {
             "nodes_visited": visited,
             "context_assessment": normalized_assessment,
-            "reranked_chunks": selected_chunks,
+            "selected_chunks": selected_chunks,
             "logical_llm_calls_used": self._gateway.calls_used,
             "token_usage": _add_tokens(state["token_usage"], resp.token_usage),
             "model": resp.model,
@@ -699,20 +764,23 @@ class AgenticRAGService:
             }
 
         assessment = state["context_assessment"]
-        reranked_ids = tuple(ch.vector_id for ch in state["reranked_chunks"])
+        reranked_ids = {ch.vector_id for ch in state["reranked_chunks"]}
+        selected_chunks = state["selected_chunks"]
+        selected_chunk_ids = tuple(ch.vector_id for ch in selected_chunks)
         selected_ids = (
             tuple(dict.fromkeys(assessment.relevant_chunk_ids))
             if assessment is not None
             else ()
         )
         if (
-            not state["reranked_chunks"]
+            not selected_chunks
             or assessment is None
             or not (assessment.context_relevant and assessment.evidence_sufficient)
             or not selected_ids
-            or len(reranked_ids) != len(selected_ids)
-            or len(set(reranked_ids)) != len(reranked_ids)
-            or set(reranked_ids) != set(selected_ids)
+            or len(selected_chunk_ids) != len(selected_ids)
+            or len(set(selected_chunk_ids)) != len(selected_chunk_ids)
+            or set(selected_chunk_ids) != set(selected_ids)
+            or not set(selected_chunk_ids).issubset(reranked_ids)
         ):
             if telemetry is not None:
                 telemetry.mark_generation_skipped()
@@ -736,7 +804,7 @@ class AgenticRAGService:
             per_namespace_top_k=params.per_namespace_top_k
             or self._settings.retrieval_per_namespace_top_k,
             top_k=params.top_k,
-            chunks=state["reranked_chunks"],
+            chunks=selected_chunks,
             per_namespace_counts=state["per_namespace_counts"],
             duration_ms=state["retrieval_latency_ms"],
         )
@@ -978,6 +1046,7 @@ class AgenticRAGService:
             per_namespace_top_k=eff_per_ns,
             candidate_top_k=eff_cand_k,
             top_k=eff_top_k,
+            request_timeout_seconds=effective_timeout,
         )
         initial_state: AgentGraphState = {
             "original_question": normalized_question,
@@ -991,6 +1060,7 @@ class AgenticRAGService:
             "retrieved_candidates": (),
             "accumulated_candidates": {},
             "reranked_chunks": (),
+            "selected_chunks": (),
             "context_assessment": None,
             "retrieval_attempt_count": 0,
             "query_rewrite_count": 0,

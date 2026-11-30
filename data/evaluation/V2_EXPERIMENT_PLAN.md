@@ -21,8 +21,8 @@ Pre-selected before observing any model outputs:
 
 ### Budget Upper Bounds (6 Pilot Questions, `--portkey-max-retries 0`, Deterministic Metrics Only)
 - `A`, `B1`, `B2`: `logical_gen = 6`, `physical_gen_max = 6`, `est_min_runtime = 0.5 min` at `12 RPM`.
-- `C1`, `C2`, `C3` (`max_llm_calls_per_query=8`, `max_physical_attempts_per_query=10`): `logical_gen_max = 48`, `physical_gen_max = 48` (with `--portkey-max-retries 0`), `est_min_runtime = 4.0 min` at `12 RPM`.
-- **Total Stage 1 upper bound (all 6 configs, deterministic):** `162` physical requests (`~13.5 min`).
+- `C1`, `C2`, `C3` (`max_llm_calls_per_query=8`, `max_physical_attempts_per_query=16`, `max_retrieval_retries=2`): `logical_gen_max = 48`, `physical_gen_max = 66` (`11/question` with `--portkey-max-retries 0` plus up to `1` retry per `assess_context` call across up to `3` retrieval attempts), `est_min_runtime = 5.5 min` at `12 RPM`.
+- **Total Stage 1 upper bound (all 6 configs, deterministic):** `216` physical requests (`~18.0 min`).
 - Optional `--semantic` (capped at `eval_max_calls_per_question=12` -> `72` calls per 6-question run): run only on surviving Stage 2 configurations if free-tier quota permits.
 
 ## 3. Exact Offline Dry-Run Commands (Stage 1 Pilot)
@@ -45,3 +45,7 @@ Append `--live --acknowledge-free-tier-eligibility` to the Stage 1 commands abov
 - **Sequential Execution Only:** Run the 6 pilot configurations sequentially (never concurrently in parallel terminals) because `RequestPacer` is process-local.
 - **Per-Namespace Override Check:** Passing `--candidate-top-k 20` on `flashrank`/`agentic` automatically sets `per_namespace_top_k=max(5, 20)=20` without silently reducing the candidate pool.
 - **Latency Interpretation:** Reports include both actual elapsed `total_latency` and `adjusted_latency_excl_pacing` (an adjusted estimate subtracting measured pacing waits, not measured unthrottled production latency). Pacing waits consume `request_timeout_seconds` (`30s`), which may increase timeouts on multi-call System C runs.
+
+## 6. Post-Pilot Retrieval Metric & Assessment Policy Notes
+- **Retrieval vs. Selection Metrics:** In System C, `retrieved_evidence_*` measures the final pre-assessment cumulative reranked/approved pool (`reranked_chunks`), matching System B's evaluation stage, while `supplied_evidence_*` measures only `assess_context`-approved chunks (`selected_chunks`) supplied to generation.
+- **Bounded Assessment Timeout & Retry:** `assess_context` reserves `8s` (or `0.3 * total_budget` for shorter timeouts) for generation, caps each assessment HTTP attempt at `10s` and `256` output tokens, and permits at most `1` retry on explicitly retryable failures (never retrying ambiguous read timeouts).
