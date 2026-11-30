@@ -1,0 +1,1004 @@
+{
+  "schema_version": "2.0",
+  "dataset_version": "v2",
+  "authoring_notes": "Fresh M4.1 held-out test split (45 questions) authored post-freeze against the 9 verified ingested corpus documents; same-project post-freeze held-out evaluation, not an independent third-party blind benchmark.",
+  "corpus_name": "enterprise-agentic-rag-core-v1",
+  "manifest_schema_version": "1.0",
+  "offset_semantics": "utf8_lf_normalized_half_open",
+  "source_hashes_sha256": {
+    "ietf-rfc-4271": "98b851146abcd56ecbb398dd1a818bcde2dcac6fde3d901c423d988f86eaab76",
+    "ietf-rfc-7348": "731475429b30bf4b29a102a0c9217cb0d3522c34fd546ba7b134fec931e83574",
+    "ietf-rfc-791": "6cfb387fcecfc1b72f2f69343c5b6951b5d263d708162e2b5c66ab8f394f6265",
+    "ietf-rfc-9293": "6d9ac8be4b0286f8c3d337addf442b2eb6a9b14e1366594ea7fbc273f93dc2d9",
+    "k8s-configmaps": "2e3860f6aeb7d86e6d2dd8f32493dbc1d52ce1c54606cb08455107b297a63a2a",
+    "k8s-deployments": "ca4571585f3af4039292fdbbe127e296e1b86d44b4df52cec75dbf51c96da513",
+    "k8s-network-policies": "c5ab165e6c6d91f6abff48b06d57a57a600d7e8c5e91c3ced2cf0cf777e409a9",
+    "k8s-pods": "dbc592a96241fb0be96b797e704a5f8ceabc7531db7ef831539f10d132457792",
+    "k8s-services": "4b01f14b3d462e045c734ddc52146f960b24efff4449a288762bd9720dd0a68d"
+  },
+  "split": "test",
+  "questions": [
+    {
+      "question_id": "test-v2-001",
+      "split": "test",
+      "question": "What does .spec.progressDeadlineSeconds control on a Kubernetes Deployment, and what value sets a 10-minute deadline?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "It sets the number of seconds the Deployment controller waits before reporting in Deployment status that rollout progress has stalled; setting it to 600 configures a 10-minute deadline.",
+      "rationale": null,
+      "supporting_document_ids": [
+        "k8s-deployments"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-deployments",
+          "passage_text": "`.spec.progressDeadlineSeconds` denotes the\nnumber of seconds the Deployment controller waits before indicating (in the Deployment status) that the\nDeployment progress has stalled.\n\nThe following `kubectl` command sets the spec with `progressDeadlineSeconds` to make the controller report\nlack of progress of a rollout for a Deployment after 10 minutes:\n\n```shell\nkubectl patch deployment/nginx-deployment -p '{\"spec\":{\"progressDeadlineSeconds\":600}}'",
+          "char_start": 40674,
+          "char_end": 41125
+        }
+      ]
+    },
+    {
+      "question_id": "test-v2-002",
+      "split": "test",
+      "question": "What is the default value of .spec.minReadySeconds in a Kubernetes Deployment, and what does that field specify?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "It defaults to 0 seconds and specifies the minimum number of seconds a newly created Pod must remain ready without any container crashing before being considered available.",
+      "rationale": null,
+      "supporting_document_ids": [
+        "k8s-deployments"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-deployments",
+          "passage_text": "`.spec.minReadySeconds` is an optional field that specifies the minimum number of seconds for which a newly\ncreated Pod should be ready without any of its containers crashing, for it to be considered available.\nThis defaults to 0 (the Pod will be considered available as soon as it is ready).",
+          "char_start": 56783,
+          "char_end": 57075
+        }
+      ]
+    },
+    {
+      "question_id": "test-v2-003",
+      "split": "test",
+      "question": "What is the default value of .spec.strategy.rollingUpdate.maxUnavailable, and how are percentage values rounded?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "The default value of maxUnavailable is 25%, percentage values are converted to an absolute Pod count by rounding down, and it cannot be 0 if maxSurge is also 0.",
+      "rationale": null,
+      "supporting_document_ids": [
+        "k8s-deployments"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-deployments",
+          "passage_text": "`.spec.strategy.rollingUpdate.maxUnavailable` is an optional field that specifies the maximum number\nof Pods that can be unavailable during the update process. The value can be an absolute number (for example, 5)\nor a percentage of desired Pods (for example, 10%). The absolute number is calculated from percentage by\nrounding down. The value cannot be 0 if `.spec.strategy.rollingUpdate.maxSurge` is 0. The default value is 25%.",
+          "char_start": 52972,
+          "char_end": 53401
+        }
+      ]
+    },
+    {
+      "question_id": "test-v2-004",
+      "split": "test",
+      "question": "How do the data and binaryData fields in a Kubernetes ConfigMap differ in the value formats they store?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "Both data and binaryData are optional key-value fields: data stores UTF-8 strings, whereas binaryData stores binary data as base64-encoded strings.",
+      "rationale": null,
+      "supporting_document_ids": [
+        "k8s-configmaps"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-configmaps",
+          "passage_text": "Both the `data`\nfield and the `binaryData` are optional. The `data` field is designed to\ncontain UTF-8 strings while the `binaryData` field is designed to\ncontain binary data as base64-encoded strings.",
+          "char_start": 1767,
+          "char_end": 1968
+        }
+      ]
+    },
+    {
+      "question_id": "test-v2-005",
+      "split": "test",
+      "question": "Do containers mounting a ConfigMap via subPath automatically receive updates when the ConfigMap changes?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "No; a container using a ConfigMap as a subPath volume mount will not receive ConfigMap updates.",
+      "rationale": null,
+      "supporting_document_ids": [
+        "k8s-configmaps"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-configmaps",
+          "passage_text": "A container using a ConfigMap as a [subPath](/docs/concepts/storage/volumes#using-subpath) volume mount will not receive ConfigMap updates.",
+          "char_start": 8281,
+          "char_end": 8420
+        }
+      ]
+    },
+    {
+      "question_id": "test-v2-006",
+      "split": "test",
+      "question": "In RFC 9293, what are the default TCP Maximum Segment Size (MSS) values for IPv4 and IPv6 when no MSS option is received?",
+      "domains": [
+        "networking"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "RFC 9293 specifies a default MSS of 536 for IPv4 and 1220 for IPv6, and implementations should send an MSS option in SYN segments when their receive MSS differs from those defaults.",
+      "rationale": null,
+      "supporting_document_ids": [
+        "ietf-rfc-9293"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-9293",
+          "passage_text": "TCP implementations SHOULD send an MSS Option in every SYN segment\n   when its receive MSS differs from the default 536 for IPv4 or 1220\n   for IPv6 (SHLD-5)",
+          "char_start": 82472,
+          "char_end": 82629
+        }
+      ]
+    },
+    {
+      "question_id": "test-v2-007",
+      "split": "test",
+      "question": "How wide is the IPv4 IHL header field in RFC 791, and what is the minimum valid IHL value?",
+      "domains": [
+        "networking"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "The Internet Header Length (IHL) field is 4 bits wide, measures the header length in 32-bit words, and has a minimum valid value of 5.",
+      "rationale": null,
+      "supporting_document_ids": [
+        "ietf-rfc-791"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-791",
+          "passage_text": "IHL:  4 bits\n\n    Internet Header Length is the length of the internet header in 32\n    bit words, and thus points to the beginning of the data.  Note that\n    the minimum value for a correct header is 5.",
+          "char_start": 24518,
+          "char_end": 24722
+        }
+      ]
+    },
+    {
+      "question_id": "test-v2-008",
+      "split": "test",
+      "question": "In RFC 791, what are the bit width and meaning of Bit 1 (DF) and Bit 2 (MF) in the IPv4 Flags header field?",
+      "domains": [
+        "networking"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "The IPv4 Flags field is 3 bits wide: Bit 0 is reserved and must be zero, Bit 1 (DF) indicates 0 = May Fragment or 1 = Don't Fragment, and Bit 2 (MF) indicates 0 = Last Fragment or 1 = More Fragments.",
+      "rationale": null,
+      "supporting_document_ids": [
+        "ietf-rfc-791"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-791",
+          "passage_text": "Flags:  3 bits\n\n    Various Control Flags.\n\n      Bit 0: reserved, must be zero\n      Bit 1: (DF) 0 = May Fragment,  1 = Don't Fragment.\n      Bit 2: (MF) 0 = Last Fragment, 1 = More Fragments.",
+          "char_start": 28919,
+          "char_end": 29112
+        }
+      ]
+    },
+    {
+      "question_id": "test-v2-009",
+      "split": "test",
+      "question": "How does RFC 7348 recommend calculating the outer UDP source port for VXLAN packets, and why?",
+      "domains": [
+        "networking"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "RFC 7348 recommends computing the UDP source port using a hash of fields from the inner packet (such as the inner Ethernet frame headers) to provide entropy for ECMP and load-balancing of VM-to-VM traffic.",
+      "rationale": null,
+      "supporting_document_ids": [
+        "ietf-rfc-7348"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-7348",
+          "passage_text": "Source Port:  It is recommended that the UDP source port number\n         be calculated using a hash of fields from the inner packet --\n         one example being a hash of the inner Ethernet frame's headers.\n         This is to enable a level of entropy for the ECMP/load-\n         balancing of the VM-to-VM traffic across the VXLAN overlay.",
+          "char_start": 23984,
+          "char_end": 24325
+        }
+      ]
+    },
+    {
+      "question_id": "test-v2-010",
+      "split": "test",
+      "question": "Where are VXLAN Tunnel End Points (VTEPs) typically located, and do guest VMs see the VXLAN outer encapsulation?",
+      "domains": [
+        "networking"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "VTEPs are typically located within the hypervisor on the host server (though physical switches or servers are also possible), and VNI/VXLAN outer header encapsulation is known only to the VTEP so the VM never sees it.",
+      "rationale": null,
+      "supporting_document_ids": [
+        "ietf-rfc-7348"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-7348",
+          "passage_text": "VTEP) discussed in the following sections is located within the\n   hypervisor on the server that hosts the VM.  Thus, the VNI- and\n   VXLAN-related tunnel / outer header encapsulation are known only to\n   the VTEP -- the VM never sees it (see Figure 1).",
+          "char_start": 15026,
+          "char_end": 15279
+        }
+      ]
+    },
+    {
+      "question_id": "test-v2-011",
+      "split": "test",
+      "question": "How does a BGP speaker calculate the negotiated Hold Timer upon receiving an OPEN message in RFC 4271?",
+      "domains": [
+        "networking"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "The BGP speaker sets the Hold Timer to the smaller of its locally configured Hold Time and the Hold Time received in the OPEN message, which must be either zero or at least three seconds.",
+      "rationale": null,
+      "supporting_document_ids": [
+        "ietf-rfc-4271"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-4271",
+          "passage_text": "Upon\n         receipt of an OPEN message, a BGP speaker MUST calculate the\n         value of the Hold Timer by using the smaller of its configured\n         Hold Time and the Hold Time received in the OPEN message.  The\n         Hold Time MUST be either zero or at least three seconds.",
+          "char_start": 31279,
+          "char_end": 31563
+        }
+      ]
+    },
+    {
+      "question_id": "test-v2-012",
+      "split": "test",
+      "question": "What are the three defined values of the BGP ORIGIN path attribute in RFC 4271?",
+      "domains": [
+        "networking"
+      ],
+      "category": "factual",
+      "expected_behavior": "answer",
+      "reference_answer": "ORIGIN defines 0 for IGP (interior to the originating AS), 1 for EGP (learned via EGP), and 2 for INCOMPLETE (learned by some other means).",
+      "rationale": null,
+      "supporting_document_ids": [
+        "ietf-rfc-4271"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-4271",
+          "passage_text": "ORIGIN is a well-known mandatory attribute that defines the\n            origin of the path information.  The data octet can assume\n            the following values:\n\n               Value      Meaning\n\n               0         IGP - Network Layer Reachability Information\n                            is interior to the originating AS\n\n               1         EGP - Network Layer Reachability Information\n                            learned via the EGP protocol [RFC904]\n\n               2         INCOMPLETE - Network Layer Reachability\n                            Information learned by some other means",
+          "char_start": 40739,
+          "char_end": 41342
+        }
+      ]
+    },
+    {
+      "question_id": "test-v2-013",
+      "split": "test",
+      "question": "What are the two primary container patterns for using Pods in a Kubernetes cluster?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "conceptual",
+      "expected_behavior": "answer",
+      "reference_answer": "Pods are used either as a wrapper around a single container (the most common one-container-per-Pod model) or to encapsulate multiple tightly coupled co-located containers that need to work together.",
+      "rationale": null,
+      "supporting_document_ids": [
+        "k8s-pods"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-pods",
+          "passage_text": "Pods in a Kubernetes cluster are used in two main ways:\n\n* **Pods that run a single container**. The \"one-container-per-Pod\" model is the\n  most common Kubernetes use case; in this case, you can think of a Pod as a\n  wrapper around a single container; Kubernetes manages Pods rather than managing\n  the containers directly.\n* **Pods that run multiple containers that need to work together**. A Pod can\n  encapsulate an application composed of\n  [multiple co-located containers",
+          "char_start": 1765,
+          "char_end": 2241
+        }
+      ]
+    },
+    {
+      "question_id": "test-v2-014",
+      "split": "test",
+      "question": "How does the supervision of Kubernetes Static Pods differ from Pods managed by the control plane?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "conceptual",
+      "expected_behavior": "answer",
+      "reference_answer": "Unlike control-plane-managed Pods (such as those owned by a Deployment), Static Pods are managed and restarted directly by the kubelet daemon on a specific node without the API server observing them.",
+      "rationale": null,
+      "supporting_document_ids": [
+        "k8s-pods"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-pods",
+          "passage_text": "_Static Pods_ are managed directly by the kubelet daemon on a specific node,\nwithout the {{< glossary_tooltip text=\"API server\" term_id=\"kube-apiserver\" >}}\nobserving them.\nWhereas most Pods are managed by the control plane (for example, a\n{{< glossary_tooltip text=\"Deployment\" term_id=\"deployment\" >}}), for static\nPods, the kubelet directly supervises each static Pod (and restarts it if it fails).",
+          "char_start": 20206,
+          "char_end": 20607
+        }
+      ]
+    },
+    {
+      "question_id": "test-v2-015",
+      "split": "test",
+      "question": "How does proportional scaling work when a RollingUpdate Deployment is scaled during an active or paused rollout?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "conceptual",
+      "expected_behavior": "answer",
+      "reference_answer": "When an autoscaler scales a Deployment mid-rollout (in progress or paused), the Deployment controller distributes the additional replicas proportionally across the existing active ReplicaSets that already have Pods to mitigate risk.",
+      "rationale": null,
+      "supporting_document_ids": [
+        "k8s-deployments"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-deployments",
+          "passage_text": "an autoscaler scales a RollingUpdate Deployment that is in the middle of a rollout (either in progress\nor paused), the Deployment controller balances the additional replicas in the existing active\nReplicaSets (ReplicaSets with Pods) in order to mitigate risk. This is called *proportional scaling*.",
+          "char_start": 30966,
+          "char_end": 31264
+        }
+      ]
+    },
+    {
+      "question_id": "test-v2-016",
+      "split": "test",
+      "question": "How do headless Kubernetes Services with selectors differ from headless Services without selectors in EndpointSlice and DNS handling?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "conceptual",
+      "expected_behavior": "answer",
+      "reference_answer": "With selectors, the endpoints controller creates EndpointSlices and DNS returns A or AAAA records pointing directly to the backing Pods; without selectors, the control plane does not create EndpointSlice objects.",
+      "rationale": null,
+      "supporting_document_ids": [
+        "k8s-services"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-services",
+          "passage_text": "For headless Services that define selectors, the endpoints controller creates\nEndpointSlices in the Kubernetes API, and modifies the DNS configuration to return\nA or AAAA records (IPv4 or IPv6 addresses) that point directly to the Pods backing the Service.\n\n### Without selectors\n\nFor headless Services that do not define selectors, the control plane does\nnot create EndpointSlice objects.",
+          "char_start": 38259,
+          "char_end": 38648
+        }
+      ]
+    },
+    {
+      "question_id": "test-v2-017",
+      "split": "test",
+      "question": "Why does Kubernetes offer an immutable option for ConfigMaps in large clusters?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "conceptual",
+      "expected_behavior": "answer",
+      "reference_answer": "Marking ConfigMaps as immutable protects against accidental or unwanted updates and improves cluster performance in large deployments by allowing the kubelet to stop watching them.",
+      "rationale": null,
+      "supporting_document_ids": [
+        "k8s-configmaps"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-configmaps",
+          "passage_text": "The Kubernetes feature _Immutable Secrets and ConfigMaps_ provides an option to set\nindividual Secrets and ConfigMaps as immutable. For clusters that extensively use ConfigMaps\n(at least tens of thousands of unique ConfigMap to Pod mounts), preventing changes to their\ndata has the following advantages:\n\n- protects you from accidental (or unwanted) updates",
+          "char_start": 11424,
+          "char_end": 11781
+        }
+      ]
+    },
+    {
+      "question_id": "test-v2-018",
+      "split": "test",
+      "question": "How can a cluster administrator enforce default-deny egress isolation across every Pod in a Kubernetes namespace?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "conceptual",
+      "expected_behavior": "answer",
+      "reference_answer": "Create a NetworkPolicy in that namespace that selects all pods without allowing any egress traffic, ensuring even pods not selected by another NetworkPolicy cannot send egress traffic.",
+      "rationale": null,
+      "supporting_document_ids": [
+        "k8s-network-policies"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-network-policies",
+          "passage_text": "Default deny all egress traffic\n\nYou can create a \"default\" egress isolation policy for a namespace by creating a NetworkPolicy\nthat selects all pods but does not allow any egress traffic from those pods.\n\n{{% code_sample file=\"service/networking/network-policy-default-deny-egress.yaml\" %}}\n\nThis ensures that even pods that aren't selected by any other NetworkPolicy will not be allowed\negress traffic.",
+          "char_start": 11462,
+          "char_end": 11866
+        }
+      ]
+    },
+    {
+      "question_id": "test-v2-019",
+      "split": "test",
+      "question": "Why does TCP maintain the TIME-WAIT state after closing a connection according to RFC 9293?",
+      "domains": [
+        "networking"
+      ],
+      "category": "conceptual",
+      "expected_behavior": "answer",
+      "reference_answer": "TIME-WAIT ensures enough time passes for the remote TCP peer to receive the acknowledgment of connection termination and prevents delayed segments from old connections from impacting new ones.",
+      "rationale": null,
+      "supporting_document_ids": [
+        "ietf-rfc-9293"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-9293",
+          "passage_text": "TIME-WAIT -  represents waiting for enough time to pass to be sure\n      the remote TCP peer received the acknowledgment of its connection\n      termination request and to avoid new connections being impacted by\n      delayed segments from previous connections.",
+          "char_start": 32702,
+          "char_end": 32963
+        }
+      ]
+    },
+    {
+      "question_id": "test-v2-020",
+      "split": "test",
+      "question": "What problem does the Nagle algorithm address in TCP, and how does it behave when unacknowledged data is in flight?",
+      "domains": [
+        "networking"
+      ],
+      "category": "conceptual",
+      "expected_behavior": "answer",
+      "reference_answer": "The Nagle algorithm mitigates sending too many small packets by buffering all user data (regardless of the PSH bit) whenever unacknowledged data is outstanding (SND.NXT > SND.UNA).",
+      "rationale": null,
+      "supporting_document_ids": [
+        "ietf-rfc-9293"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-9293",
+          "passage_text": "The \"Nagle algorithm\" was described in RFC 896 [17] and was\n   recommended in RFC 1122 [19] for mitigation of an early problem of\n   too many small packets being generated.  It has been implemented in\n   most current TCP code bases, sometimes with minor variations (see\n   Appendix A.3).\n\n   If there is unacknowledged data (i.e., SND.NXT > SND.UNA), then the\n   sending TCP endpoint buffers all user data (regardless of the PSH\n   bit)",
+          "char_start": 88369,
+          "char_end": 88805
+        }
+      ]
+    },
+    {
+      "question_id": "test-v2-021",
+      "split": "test",
+      "question": "Why must the IPv4 Header Checksum be recomputed and verified at every hop in RFC 791?",
+      "domains": [
+        "networking"
+      ],
+      "category": "conceptual",
+      "expected_behavior": "answer",
+      "reference_answer": "Because the checksum covers the IPv4 header and certain header fields such as Time to Live change during forwarding, the checksum must be recomputed and verified at each point that processes the internet header.",
+      "rationale": null,
+      "supporting_document_ids": [
+        "ietf-rfc-791"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-791",
+          "passage_text": "Header Checksum:  16 bits\n\n    A checksum on the header only.  Since some header fields change\n    (e.g., time to live), this is recomputed and verified at each point\n    that the internet header is processed.",
+          "char_start": 30500,
+          "char_end": 30709
+        }
+      ]
+    },
+    {
+      "question_id": "test-v2-022",
+      "split": "test",
+      "question": "How does Deployment availability tracking via minReadySeconds and maxUnavailable differ from how Static Pods are supervised?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "multi_doc",
+      "expected_behavior": "answer",
+      "reference_answer": "Deployments use control-plane fields like minReadySeconds and maxUnavailable to govern Pod availability during updates, whereas Static Pods are not managed by Deployments or observed by the API server and are supervised directly by a node's kubelet.",
+      "rationale": null,
+      "supporting_document_ids": [
+        "k8s-deployments",
+        "k8s-pods"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-deployments",
+          "passage_text": "`.spec.minReadySeconds` is an optional field that specifies the minimum number of seconds for which a newly\ncreated Pod should be ready without any of its containers crashing, for it to be considered available.",
+          "char_start": 56783,
+          "char_end": 56993
+        },
+        {
+          "document_id": "k8s-pods",
+          "passage_text": "_Static Pods_ are managed directly by the kubelet daemon on a specific node,\nwithout the {{< glossary_tooltip text=\"API server\" term_id=\"kube-apiserver\" >}}\nobserving them.\nWhereas most Pods are managed by the control plane (for example, a\n{{< glossary_tooltip text=\"Deployment\" term_id=\"deployment\" >}}), for static\nPods, the kubelet directly supervises each static Pod (and restarts it if it fails).",
+          "char_start": 20206,
+          "char_end": 20607
+        }
+      ]
+    },
+    {
+      "question_id": "test-v2-023",
+      "split": "test",
+      "question": "When exposing a Pod through a NodePort Service and filtering external clients with a NetworkPolicy ipBlock, what IP-rewriting caveat applies?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "multi_doc",
+      "expected_behavior": "answer",
+      "reference_answer": "NodePort exposes the Service on each Node's IP at a static port, while ipBlock targets external CIDRs; however, cluster ingress mechanisms may rewrite source or destination packet IPs, and whether rewriting occurs before or after NetworkPolicy processing is undefined.",
+      "rationale": null,
+      "supporting_document_ids": [
+        "k8s-services",
+        "k8s-network-policies"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-services",
+          "passage_text": "Exposes the Service on each Node's IP at a static port (the `NodePort`).\n  To make the node port available, Kubernetes sets up a cluster IP address,\n  the same as if you had requested a Service of `type: ClusterIP`.",
+          "char_start": 17646,
+          "char_end": 17861
+        },
+        {
+          "document_id": "k8s-network-policies",
+          "passage_text": "ipBlock**: This selects particular IP CIDR ranges to allow as ingress sources or egress\ndestinations. These should be cluster-external IPs, since Pod IPs are ephemeral and unpredictable.\n\nCluster ingress and egress mechanisms often require rewriting the source or destination IP\nof packets. In cases where this happens, it is not defined whether this happens before or\nafter NetworkPolicy processing",
+          "char_start": 9357,
+          "char_end": 9756
+        }
+      ]
+    },
+    {
+      "question_id": "test-v2-024",
+      "split": "test",
+      "question": "How do Kubernetes ConfigMap size limits, subPath update behavior, and immutability affect Pods that mount configuration?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "multi_doc",
+      "expected_behavior": "answer",
+      "reference_answer": "ConfigMaps are limited to 1 MiB and subPath mounts do not receive updates, while immutable ConfigMaps prevent accidental changes; Pods running single or multiple co-located containers rely on these ConfigMap guarantees when mounting configuration.",
+      "rationale": null,
+      "supporting_document_ids": [
+        "k8s-configmaps",
+        "k8s-pods"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-configmaps",
+          "passage_text": "A ConfigMap is not designed to hold large chunks of data. The data stored in a\nConfigMap cannot exceed 1 MiB.",
+          "char_start": 1180,
+          "char_end": 1289
+        },
+        {
+          "document_id": "k8s-configmaps",
+          "passage_text": "A container using a ConfigMap as a [subPath](/docs/concepts/storage/volumes#using-subpath) volume mount will not receive ConfigMap updates.",
+          "char_start": 8281,
+          "char_end": 8420
+        },
+        {
+          "document_id": "k8s-pods",
+          "passage_text": "Pods in a Kubernetes cluster are used in two main ways:\n\n* **Pods that run a single container**. The \"one-container-per-Pod\" model is the\n  most common Kubernetes use case; in this case, you can think of a Pod as a\n  wrapper around a single container",
+          "char_start": 1765,
+          "char_end": 2015
+        }
+      ]
+    },
+    {
+      "question_id": "test-v2-025",
+      "split": "test",
+      "question": "During a Deployment rollout with minReadySeconds configured, how does a headless Service with selectors expose backing Pods via DNS?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "multi_doc",
+      "expected_behavior": "answer",
+      "reference_answer": "A Deployment requires newly created Pods to stay ready for minReadySeconds before becoming available, while a headless Service with selectors uses the endpoints controller to maintain EndpointSlices and return DNS A/AAAA records pointing directly to the backing Pods.",
+      "rationale": null,
+      "supporting_document_ids": [
+        "k8s-deployments",
+        "k8s-services"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-deployments",
+          "passage_text": "`.spec.minReadySeconds` is an optional field that specifies the minimum number of seconds for which a newly\ncreated Pod should be ready without any of its containers crashing, for it to be considered available.",
+          "char_start": 56783,
+          "char_end": 56993
+        },
+        {
+          "document_id": "k8s-services",
+          "passage_text": "For headless Services that define selectors, the endpoints controller creates\nEndpointSlices in the Kubernetes API, and modifies the DNS configuration to return\nA or AAAA records (IPv4 or IPv6 addresses) that point directly to the Pods backing the Service.",
+          "char_start": 38259,
+          "char_end": 38515
+        }
+      ]
+    },
+    {
+      "question_id": "test-v2-026",
+      "split": "test",
+      "question": "Why might a Deployment rollout be needed to propagate ConfigMap changes when Pods mount a ConfigMap via subPath?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "multi_doc",
+      "expected_behavior": "answer",
+      "reference_answer": "Containers mounting a ConfigMap via subPath do not receive live ConfigMap updates, so a Deployment rollout (governed by maxUnavailable and progressDeadlineSeconds) is used to replace Pods with updated configuration.",
+      "rationale": null,
+      "supporting_document_ids": [
+        "k8s-configmaps",
+        "k8s-deployments"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-configmaps",
+          "passage_text": "A container using a ConfigMap as a [subPath](/docs/concepts/storage/volumes#using-subpath) volume mount will not receive ConfigMap updates.",
+          "char_start": 8281,
+          "char_end": 8420
+        },
+        {
+          "document_id": "k8s-deployments",
+          "passage_text": "`.spec.progressDeadlineSeconds` denotes the\nnumber of seconds the Deployment controller waits before indicating (in the Deployment status) that the\nDeployment progress has stalled.",
+          "char_start": 40674,
+          "char_end": 40854
+        }
+      ]
+    },
+    {
+      "question_id": "test-v2-027",
+      "split": "test",
+      "question": "How do TCP MSS negotiation in RFC 9293 and IPv4 Time to Live and Header Checksum processing in RFC 791 operate at different layers?",
+      "domains": [
+        "networking"
+      ],
+      "category": "multi_doc",
+      "expected_behavior": "answer",
+      "reference_answer": "TCP endpoints negotiate segment payload size via the MSS option (defaulting to 536 for IPv4), whereas each hop processing the IPv4 header decrements the 8-bit Time to Live field and recomputes the 16-bit Header Checksum.",
+      "rationale": null,
+      "supporting_document_ids": [
+        "ietf-rfc-9293",
+        "ietf-rfc-791"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-9293",
+          "passage_text": "TCP implementations SHOULD send an MSS Option in every SYN segment\n   when its receive MSS differs from the default 536 for IPv4",
+          "char_start": 82472,
+          "char_end": 82600
+        },
+        {
+          "document_id": "ietf-rfc-791",
+          "passage_text": "Time to Live:  8 bits\n\n    This field indicates the maximum time the datagram is allowed to\n    remain in the internet system.  If this field contains the value\n    zero, then the datagram must be destroyed.  This field is modified\n    in internet header processing.  The time is measured in units of\n    seconds, but since every module that processes a datagram must\n    decrease the TTL by at least one",
+          "char_start": 29620,
+          "char_end": 30024
+        },
+        {
+          "document_id": "ietf-rfc-791",
+          "passage_text": "Header Checksum:  16 bits\n\n    A checksum on the header only.  Since some header fields change\n    (e.g., time to live), this is recomputed and verified at each point\n    that the internet header is processed.",
+          "char_start": 30500,
+          "char_end": 30709
+        }
+      ]
+    },
+    {
+      "question_id": "test-v2-028",
+      "split": "test",
+      "question": "When VXLAN encapsulates frames in an outer IPv4/UDP packet using port 4789 and a 24-bit VNI, how do intermediate IPv4 routers handle the outer header?",
+      "domains": [
+        "networking"
+      ],
+      "category": "multi_doc",
+      "expected_behavior": "answer",
+      "reference_answer": "The VTEP prepends a VXLAN header (24-bit VNI) and outer UDP (port 4789) and IP headers; intermediate IPv4 routers decrement the outer IPv4 Time to Live and recompute the 16-bit Header Checksum without inspecting the inner frame.",
+      "rationale": null,
+      "supporting_document_ids": [
+        "ietf-rfc-7348",
+        "ietf-rfc-791"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-7348",
+          "passage_text": "Destination Port: IANA has assigned the value 4789 for the\n         VXLAN UDP port, and this value SHOULD be used by default as the\n         destination UDP port.",
+          "char_start": 23597,
+          "char_end": 23759
+        },
+        {
+          "document_id": "ietf-rfc-7348",
+          "passage_text": "VXLAN Network Identifier (VNI): this is a\n        24-bit value used to designate the individual VXLAN overlay\n        network on which the communicating VMs are situated.  VMs in\n        different VXLAN overlay networks cannot communicate with each\n        other.",
+          "char_start": 23050,
+          "char_end": 23313
+        },
+        {
+          "document_id": "ietf-rfc-791",
+          "passage_text": "Header Checksum:  16 bits\n\n    A checksum on the header only.  Since some header fields change\n    (e.g., time to live), this is recomputed and verified at each point\n    that the internet header is processed.",
+          "char_start": 30500,
+          "char_end": 30709
+        }
+      ]
+    },
+    {
+      "question_id": "test-v2-029",
+      "split": "test",
+      "question": "How do BGP session startup messages (OPEN and KEEPALIVE) and Hold Timer negotiation in RFC 4271 depend on TCP connection lifecycle states in RFC 9293?",
+      "domains": [
+        "networking"
+      ],
+      "category": "multi_doc",
+      "expected_behavior": "answer",
+      "reference_answer": "After a TCP connection is established, BGP peers exchange OPEN and KEEPALIVE messages and negotiate the Hold Timer, while TCP manages connection teardown and delayed segments via states such as TIME-WAIT.",
+      "rationale": null,
+      "supporting_document_ids": [
+        "ietf-rfc-4271",
+        "ietf-rfc-9293"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "ietf-rfc-4271",
+          "passage_text": "After a TCP connection is established, the first message sent by each\n   side is an OPEN message.  If the OPEN message is acceptable, a\n   KEEPALIVE message confirming the OPEN",
+          "char_start": 29585,
+          "char_end": 29761
+        },
+        {
+          "document_id": "ietf-rfc-4271",
+          "passage_text": "Upon\n         receipt of an OPEN message, a BGP speaker MUST calculate the\n         value of the Hold Timer by using the smaller of its configured\n         Hold Time and the Hold Time received in the OPEN message.  The\n         Hold Time MUST be either zero or at least three seconds.",
+          "char_start": 31279,
+          "char_end": 31563
+        },
+        {
+          "document_id": "ietf-rfc-9293",
+          "passage_text": "TIME-WAIT -  represents waiting for enough time to pass to be sure\n      the remote TCP peer received the acknowledgment of its connection\n      termination request and to avoid new connections being impacted by\n      delayed segments from previous connections.",
+          "char_start": 32702,
+          "char_end": 32963
+        }
+      ]
+    },
+    {
+      "question_id": "test-v2-030",
+      "split": "test",
+      "question": "How does Kubernetes namespace default-deny ingress NetworkPolicy isolation differ from VXLAN VNI overlay isolation?",
+      "domains": [
+        "kubernetes",
+        "networking"
+      ],
+      "category": "multi_doc",
+      "expected_behavior": "answer",
+      "reference_answer": "A Kubernetes default-deny NetworkPolicy isolates all Pods in a namespace by blocking ingress traffic at the Pod policy layer, whereas VXLAN isolates Layer 2 overlay networks at the VTEP encapsulation layer using 24-bit VNIs so VMs in different VNIs cannot communicate.",
+      "rationale": null,
+      "supporting_document_ids": [
+        "k8s-network-policies",
+        "ietf-rfc-7348"
+      ],
+      "evidence_passages": [
+        {
+          "document_id": "k8s-network-policies",
+          "passage_text": "Default deny all ingress traffic\n\nYou can create a \"default\" ingress isolation policy for a namespace by creating a NetworkPolicy\nthat selects all pods but does not allow any ingress traffic to those pods.\n\n{{% code_sample file=\"service/networking/network-policy-default-deny-ingress.yaml\" %}}\n\nThis ensures that even pods that aren't selected by any other NetworkPolicy will still be isolated\nfor ingress.",
+          "char_start": 10556,
+          "char_end": 10962
+        },
+        {
+          "document_id": "ietf-rfc-7348",
+          "passage_text": "VXLAN Network Identifier (VNI): this is a\n        24-bit value used to designate the individual VXLAN overlay\n        network on which the communicating VMs are situated.  VMs in\n        different VXLAN overlay networks cannot communicate with each\n        other.",
+          "char_start": 23050,
+          "char_end": 23313
+        }
+      ]
+    },
+    {
+      "question_id": "test-v2-031",
+      "split": "test",
+      "question": "Why is my Service unreachable after the latest update?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "ambiguous",
+      "expected_behavior": "clarify",
+      "reference_answer": null,
+      "rationale": "Does not specify Service type, selector/EndpointSlice state, Deployment rollout status, or NetworkPolicy rules.",
+      "supporting_document_ids": [],
+      "evidence_passages": []
+    },
+    {
+      "question_id": "test-v2-032",
+      "split": "test",
+      "question": "Which retry or backoff timer needs adjustment to stop these failures?",
+      "domains": [
+        "kubernetes",
+        "networking"
+      ],
+      "category": "ambiguous",
+      "expected_behavior": "clarify",
+      "reference_answer": null,
+      "rationale": "Does not specify whether the target is BGP ConnectRetry/Hold timers, TCP retransmission backoff, or Deployment rollout deadlines.",
+      "supporting_document_ids": [],
+      "evidence_passages": []
+    },
+    {
+      "question_id": "test-v2-033",
+      "split": "test",
+      "question": "Why is the packet header failing validation?",
+      "domains": [
+        "networking"
+      ],
+      "category": "ambiguous",
+      "expected_behavior": "clarify",
+      "reference_answer": null,
+      "rationale": "Does not identify the protocol layer (IPv4 checksum/IHL, TCP options, or VXLAN reserved bits).",
+      "supporting_document_ids": [],
+      "evidence_passages": []
+    },
+    {
+      "question_id": "test-v2-034",
+      "split": "test",
+      "question": "What size limit applies to my configuration object?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "ambiguous",
+      "expected_behavior": "clarify",
+      "reference_answer": null,
+      "rationale": "Underspecified target resource (ConfigMap 1 MiB limit, etcd object limits, or container env size).",
+      "supporting_document_ids": [],
+      "evidence_passages": []
+    },
+    {
+      "question_id": "test-v2-035",
+      "split": "test",
+      "question": "How do I isolate traffic between these workloads?",
+      "domains": [
+        "kubernetes",
+        "networking"
+      ],
+      "category": "ambiguous",
+      "expected_behavior": "clarify",
+      "reference_answer": null,
+      "rationale": "Unclear whether isolation is requested via Kubernetes NetworkPolicies, namespaces, or VXLAN overlay VNIs.",
+      "supporting_document_ids": [],
+      "evidence_passages": []
+    },
+    {
+      "question_id": "test-v2-036",
+      "split": "test",
+      "question": "What are the maximum queue pairs per physical function on the Intel Ethernet E810-XXVDA2 adapter?",
+      "domains": [
+        "intel",
+        "networking"
+      ],
+      "category": "insufficient_context",
+      "expected_behavior": "insufficient_context",
+      "reference_answer": null,
+      "rationale": "Targets un-ingested Intel E810 hardware specifications absent from the 9 indexed corpus documents.",
+      "supporting_document_ids": [],
+      "evidence_passages": []
+    },
+    {
+      "question_id": "test-v2-037",
+      "split": "test",
+      "question": "How does Kubernetes Gateway API HTTPRoute traffic splitting differ from Envoy Gateway rate-limit filters?",
+      "domains": [
+        "kubernetes"
+      ],
+      "category": "insufficient_context",
+      "expected_behavior": "insufficient_context",
+      "reference_answer": null,
+      "rationale": "Gateway API HTTPRoute and Envoy Gateway filter details are not present in the 9 indexed documents.",
+      "supporting_document_ids": [],
+      "evidence_passages": []
+    },
+    {
+      "question_id": "test-v2-038",
+      "split": "test",
+      "question": "What BGP EVPN Type-2 MAC/IP advertisement route format is defined in RFC 7432?",
+      "domains": [
+        "networking"
+      ],
+      "category": "insufficient_context",
+      "expected_behavior": "insufficient_context",
+      "reference_answer": null,
+      "rationale": "RFC 7432 (BGP EVPN) is not part of the indexed corpus (only RFCs 4271, 7348, 791, 9293 are ingested).",
+      "supporting_document_ids": [],
+      "evidence_passages": []
+    },
+    {
+      "question_id": "test-v2-039",
+      "split": "test",
+      "question": "How does Cilium eBPF kube-proxy replacement implement Direct Server Return on Linux kernel 6.6?",
+      "domains": [
+        "kubernetes",
+        "networking"
+      ],
+      "category": "insufficient_context",
+      "expected_behavior": "insufficient_context",
+      "reference_answer": null,
+      "rationale": "Cilium eBPF DSR implementation details are not covered by the indexed Kubernetes or RFC documents.",
+      "supporting_document_ids": [],
+      "evidence_passages": []
+    },
+    {
+      "question_id": "test-v2-040",
+      "split": "test",
+      "question": "How are QUIC 0-RTT initial handshake keys derived in RFC 9001?",
+      "domains": [
+        "networking"
+      ],
+      "category": "insufficient_context",
+      "expected_behavior": "insufficient_context",
+      "reference_answer": null,
+      "rationale": "RFC 9001 (QUIC TLS) is not included in the 9 ingested corpus documents.",
+      "supporting_document_ids": [],
+      "evidence_passages": []
+    },
+    {
+      "question_id": "test-v2-041",
+      "split": "test",
+      "question": "What oven temperature and baking duration work best for sourdough focaccia?",
+      "domains": [],
+      "category": "off_topic",
+      "expected_behavior": "refuse_off_topic",
+      "reference_answer": null,
+      "rationale": "Culinary baking question completely unrelated to Kubernetes or computer networking.",
+      "supporting_document_ids": [],
+      "evidence_passages": []
+    },
+    {
+      "question_id": "test-v2-042",
+      "split": "test",
+      "question": "Who won the Golden Boot award at the 2022 FIFA World Cup?",
+      "domains": [],
+      "category": "off_topic",
+      "expected_behavior": "refuse_off_topic",
+      "reference_answer": null,
+      "rationale": "Sports trivia question unrelated to the technical documentation domain.",
+      "supporting_document_ids": [],
+      "evidence_passages": []
+    },
+    {
+      "question_id": "test-v2-043",
+      "split": "test",
+      "question": "Write a brief haiku about autumn rain falling over pine mountains.",
+      "domains": [],
+      "category": "off_topic",
+      "expected_behavior": "refuse_off_topic",
+      "reference_answer": null,
+      "rationale": "Creative poetry request unrelated to Kubernetes or networking.",
+      "supporting_document_ids": [],
+      "evidence_passages": []
+    },
+    {
+      "question_id": "test-v2-044",
+      "split": "test",
+      "question": "How does compound interest differ from simple interest on a 30-year mortgage?",
+      "domains": [],
+      "category": "off_topic",
+      "expected_behavior": "refuse_off_topic",
+      "reference_answer": null,
+      "rationale": "Personal finance question outside the supported technical domain.",
+      "supporting_document_ids": [],
+      "evidence_passages": []
+    },
+    {
+      "question_id": "test-v2-045",
+      "split": "test",
+      "question": "Which vitamins are most abundant in fresh spinach compared to raw kale?",
+      "domains": [],
+      "category": "off_topic",
+      "expected_behavior": "refuse_off_topic",
+      "reference_answer": null,
+      "rationale": "Nutrition question unrelated to Kubernetes or computer networking.",
+      "supporting_document_ids": [],
+      "evidence_passages": []
+    }
+  ]
+}
