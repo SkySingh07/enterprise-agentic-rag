@@ -162,6 +162,17 @@ class QuestionEvaluationRecord(BaseModel):
     guardrail_failed_stage: str | None = None
     guardrail_failure_reason: str | None = None
     guardrail_llm_calls_used: int | None = Field(default=None, ge=0)
+    configured_retrieval_strategy: str | None = None
+    executed_retrieval_strategy: str | None = None
+    retrieval_score_type: str | None = None
+    dense_candidate_count: int | None = Field(default=None, ge=0)
+    lexical_candidate_count: int | None = Field(default=None, ge=0)
+    fused_candidate_count: int | None = Field(default=None, ge=0)
+    dense_retrieval_latency_ms: float | None = Field(default=None, ge=0.0)
+    lexical_retrieval_latency_ms: float | None = Field(default=None, ge=0.0)
+    fusion_latency_ms: float | None = Field(default=None, ge=0.0)
+    retrieval_fallback_reason: str | None = None
+    lexical_index_fingerprint: str | None = None
     failure_category: str | None = None
     failure_diagnostic: str | None = None
 

@@ -105,6 +105,7 @@ class PartialEvaluationTelemetry(BaseModel):
     guardrail_llm_calls_used: int | None = None
     configured_retrieval_strategy: str | None = None
     executed_retrieval_strategy: str | None = None
+    retrieval_score_type: str | None = None
     dense_candidate_count: int | None = None
     lexical_candidate_count: int | None = None
     fused_candidate_count: int | None = None
@@ -254,6 +255,7 @@ def _normalize_partial_telemetry(
             guardrail_llm_calls_used=partial.guardrail_llm_calls_used,
             configured_retrieval_strategy=partial.configured_retrieval_strategy,
             executed_retrieval_strategy=partial.executed_retrieval_strategy,
+            retrieval_score_type=partial.retrieval_score_type,
             dense_candidate_count=partial.dense_candidate_count,
             lexical_candidate_count=partial.lexical_candidate_count,
             fused_candidate_count=partial.fused_candidate_count,
@@ -873,6 +875,61 @@ class EvaluationRunner:
                             else None
                         )
                     ),
+                    configured_retrieval_strategy=(
+                        extra_partial.configured_retrieval_strategy
+                        if extra_partial is not None
+                        else None
+                    ),
+                    executed_retrieval_strategy=(
+                        extra_partial.executed_retrieval_strategy
+                        if extra_partial is not None
+                        else None
+                    ),
+                    retrieval_score_type=(
+                        extra_partial.retrieval_score_type
+                        if extra_partial is not None
+                        else None
+                    ),
+                    dense_candidate_count=(
+                        extra_partial.dense_candidate_count
+                        if extra_partial is not None
+                        else None
+                    ),
+                    lexical_candidate_count=(
+                        extra_partial.lexical_candidate_count
+                        if extra_partial is not None
+                        else None
+                    ),
+                    fused_candidate_count=(
+                        extra_partial.fused_candidate_count
+                        if extra_partial is not None
+                        else None
+                    ),
+                    dense_retrieval_latency_ms=(
+                        extra_partial.dense_retrieval_latency_ms
+                        if extra_partial is not None
+                        else None
+                    ),
+                    lexical_retrieval_latency_ms=(
+                        extra_partial.lexical_retrieval_latency_ms
+                        if extra_partial is not None
+                        else None
+                    ),
+                    fusion_latency_ms=(
+                        extra_partial.fusion_latency_ms
+                        if extra_partial is not None
+                        else None
+                    ),
+                    retrieval_fallback_reason=(
+                        extra_partial.retrieval_fallback_reason
+                        if extra_partial is not None
+                        else None
+                    ),
+                    lexical_index_fingerprint=(
+                        extra_partial.lexical_index_fingerprint
+                        if extra_partial is not None
+                        else None
+                    ),
                 )
                 records.append(record)
                 completed_count += 1
@@ -1051,6 +1108,59 @@ class EvaluationRunner:
                         ),
                         guardrail_llm_calls_used=(
                             partial.guardrail_llm_calls_used
+                            if partial is not None
+                            else None
+                        ),
+                        configured_retrieval_strategy=(
+                            partial.configured_retrieval_strategy
+                            if partial is not None
+                            else None
+                        ),
+                        executed_retrieval_strategy=(
+                            partial.executed_retrieval_strategy
+                            if partial is not None
+                            else None
+                        ),
+                        retrieval_score_type=(
+                            partial.retrieval_score_type
+                            if partial is not None
+                            else None
+                        ),
+                        dense_candidate_count=(
+                            partial.dense_candidate_count
+                            if partial is not None
+                            else None
+                        ),
+                        lexical_candidate_count=(
+                            partial.lexical_candidate_count
+                            if partial is not None
+                            else None
+                        ),
+                        fused_candidate_count=(
+                            partial.fused_candidate_count
+                            if partial is not None
+                            else None
+                        ),
+                        dense_retrieval_latency_ms=(
+                            partial.dense_retrieval_latency_ms
+                            if partial is not None
+                            else None
+                        ),
+                        lexical_retrieval_latency_ms=(
+                            partial.lexical_retrieval_latency_ms
+                            if partial is not None
+                            else None
+                        ),
+                        fusion_latency_ms=(
+                            partial.fusion_latency_ms if partial is not None else None
+                        ),
+                        retrieval_fallback_reason=(
+                            partial.retrieval_fallback_reason
+                            if partial is not None
+                            else None
+                        ),
+                        lexical_index_fingerprint=(
+                            partial.lexical_index_fingerprint
                             if partial is not None
                             else None
                         ),

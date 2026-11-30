@@ -351,7 +351,13 @@ class ExecutionTelemetryTracker:
         self._configured_retrieval_strategy = result.configured_strategy
         if self._executed_retrieval_strategy != "dense_fallback":
             self._executed_retrieval_strategy = result.executed_strategy
-        self._retrieval_score_type = result.score_type
+        if (
+            self._retrieval_score_type is not None
+            and self._retrieval_score_type != result.score_type
+        ):
+            self._retrieval_score_type = "mixed"
+        else:
+            self._retrieval_score_type = result.score_type
         self._dense_candidate_count = result.dense_candidate_count
         self._lexical_candidate_count = result.lexical_candidate_count
         self._fused_candidate_count = result.fused_candidate_count
