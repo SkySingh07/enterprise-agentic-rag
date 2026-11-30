@@ -714,3 +714,229 @@ def test_assessment_budget_and_deadline_exhaustion_blocks_retry_and_generation(
     assert gw2.calls_used == 2
     assert gw2.physical_attempts == 5
     assert gw2.retry_count == 3
+
+
+def test_deadline_aware_rewrite_continuation_and_budget_termination() -> None:
+    """Verify rewrite loop respects remaining time/budgets and preserves timeouts."""
+    c1 = _make_chunk(1, score=0.90)
+    c2 = _make_chunk(2, score=0.95)
+
+    class _AdvancingGateway(_ScriptedGateway):
+        def __init__(
+            self,
+            payloads: Sequence[str],
+            *,
+            clock: _FakeClock,
+            advance_by: float,
+        ) -> None:
+            super().__init__(payloads)
+            self._clock = clock
+            self._advance_by = advance_by
+
+        def create_chat_completion(
+            self,
+            *,
+            messages: Sequence[dict[str, str]],
+            deadline: float | None = None,
+            **kwargs: Any,
+        ) -> GatewayResponse:
+            self._clock.now += self._advance_by
+            return super().create_chat_completion(
+                messages=messages, deadline=deadline, **kwargs
+            )
+
+    # 1) Insufficient evidence with inadequate remaining budget (22s elapsed, 8s left):
+    #    terminates truthfully as insufficient_context without starting rewrite.
+    clock_low = _FakeClock(100.0)
+    gw_low = _AdvancingGateway(
+        [
+            json.dumps(
+                {
+                    "relevant_chunk_ids": [],
+                    "context_relevant": False,
+                    "evidence_sufficient": False,
+                    "missing_information": "Missing Service details",
+                    "rationale": "Chunks unrelated.",
+                }
+            )
+        ],
+        clock=clock_low,
+        advance_by=22.0,
+    )
+    ret_low = _StaticRetriever([[c1]])
+    svc_low = AgenticRAGService(
+        Settings(
+            _env_file=None,
+            guardrails_enabled=False,
+            agentic_fast_intent_routing_enabled=True,
+            max_retrieval_retries=2,
+            request_timeout_seconds=30,
+        ),
+        retriever=ret_low,  # type: ignore[arg-type]
+        reranker=_IdentityReranker(),  # type: ignore[arg-type]
+        gateway_client=gw_low,  # type: ignore[arg-type]
+        clock=clock_low,
+    )
+    res_low = svc_low.ask("How do Kubernetes Services route traffic?")
+    assert res_low.status == "insufficient_context"
+    assert res_low.termination_reason == "insufficient_context"
+    assert res_low.query_rewrite_count == 0
+    assert res_low.retrieval_attempt_count == 1
+    assert ret_low.calls == 1
+    assert gw_low.calls_used == 1
+    assert res_low.citations == ()
+    assert res_low.supplied_context_text == ""
+    assert res_low.nodes_visited[-1] == "terminate_safe"
+
+    # 2) Sufficient remaining budget (5s elapsed, 25s left) allows another cycle.
+    clock_ok = _FakeClock(200.0)
+    gw_ok = _AdvancingGateway(
+        [
+            json.dumps(
+                {
+                    "relevant_chunk_ids": [],
+                    "context_relevant": False,
+                    "evidence_sufficient": False,
+                    "missing_information": "Need Service routing details",
+                    "rationale": "Not in c1.",
+                }
+            ),
+            json.dumps(
+                {"rewritten_query": "kubernetes service routing", "focus_note": "svc"}
+            ),
+            json.dumps(
+                {
+                    "relevant_chunk_ids": ["C1"],
+                    "context_relevant": True,
+                    "evidence_sufficient": True,
+                    "missing_information": "",
+                    "rationale": "Found in c2.",
+                }
+            ),
+            json.dumps(
+                {"status": "answered", "answer": "Service routes via kube-proxy [S1]."}
+            ),
+        ],
+        clock=clock_ok,
+        advance_by=5.0,
+    )
+    ret_ok = _StaticRetriever([[c1], [c2]])
+    svc_ok = AgenticRAGService(
+        Settings(
+            _env_file=None,
+            guardrails_enabled=False,
+            agentic_fast_intent_routing_enabled=True,
+            max_retrieval_retries=2,
+            request_timeout_seconds=30,
+        ),
+        retriever=ret_ok,  # type: ignore[arg-type]
+        reranker=_IdentityReranker(),  # type: ignore[arg-type]
+        gateway_client=gw_ok,  # type: ignore[arg-type]
+        clock=clock_ok,
+    )
+    res_ok = svc_ok.ask("How do Kubernetes Services route traffic?")
+    assert res_ok.status == "answered"
+    assert res_ok.query_rewrite_count == 1
+    assert res_ok.retrieval_attempt_count == 2
+    assert ret_ok.calls == 2
+
+    # 3) Genuine assessment timeout when remaining <= reserve stays GatewayTimeoutError.
+    clock_to = _FakeClock(300.0)
+
+    class _SlowRetriever(_StaticRetriever):
+        def retrieve(self, query: str, **kwargs: Any) -> RetrievalResult:
+            clock_to.now += 24.0
+            return super().retrieve(query, **kwargs)
+
+    svc_to = AgenticRAGService(
+        Settings(
+            _env_file=None,
+            guardrails_enabled=False,
+            agentic_fast_intent_routing_enabled=True,
+            request_timeout_seconds=30,
+        ),
+        retriever=_SlowRetriever([[c1]]),  # type: ignore[arg-type]
+        reranker=_IdentityReranker(),  # type: ignore[arg-type]
+        gateway_client=_ScriptedGateway([]),  # type: ignore[arg-type]
+        clock=clock_to,
+    )
+    with pytest.raises(GatewayError, match="reserving generation budget"):
+        svc_to.ask("How do Kubernetes Services route traffic?")
+    snap_to = svc_to.consume_last_partial_telemetry()
+    assert snap_to is not None
+    assert snap_to.failed_stage == "assess_context"
+    assert snap_to.submitted_to_generation is False
+
+    # 4) Logical budget exhaustion (max_llm_calls=3: 1 assess leaves 2) skips rewrite.
+    gw_bud = _ScriptedGateway(
+        [
+            json.dumps(
+                {
+                    "relevant_chunk_ids": [],
+                    "context_relevant": False,
+                    "evidence_sufficient": False,
+                    "missing_information": "Missing",
+                    "rationale": "Insufficient.",
+                }
+            )
+        ]
+    )
+    svc_bud = AgenticRAGService(
+        Settings(
+            _env_file=None,
+            guardrails_enabled=False,
+            agentic_fast_intent_routing_enabled=True,
+            max_llm_calls_per_query=3,
+            max_retrieval_retries=2,
+        ),
+        retriever=_StaticRetriever([[c1]]),  # type: ignore[arg-type]
+        reranker=_IdentityReranker(),  # type: ignore[arg-type]
+        gateway_client=gw_bud,  # type: ignore[arg-type]
+    )
+    res_bud = svc_bud.ask("How do Kubernetes Services route traffic?")
+    assert res_bud.status == "insufficient_context"
+    assert res_bud.query_rewrite_count == 0
+    assert gw_bud.calls_used == 1
+
+    # 5) Physical budget exhaustion independent of logical budget skips rewrite:
+    #    max_llm_calls=8 (7 logical remain), max_physical=3 (2 physical remain < 3).
+    class _PhysicalCappedGateway(_ScriptedGateway):
+        @property
+        def remaining_physical_attempts(self) -> int:
+            return max(0, 3 - self.physical_attempts)
+
+    gw_phys = _PhysicalCappedGateway(
+        [
+            json.dumps(
+                {
+                    "relevant_chunk_ids": [],
+                    "context_relevant": False,
+                    "evidence_sufficient": False,
+                    "missing_information": "Missing",
+                    "rationale": "Insufficient.",
+                }
+            )
+        ]
+    )
+    svc_phys = AgenticRAGService(
+        Settings(
+            _env_file=None,
+            guardrails_enabled=False,
+            agentic_fast_intent_routing_enabled=True,
+            max_llm_calls_per_query=8,
+            max_physical_attempts_per_query=3,
+            max_retrieval_retries=2,
+        ),
+        retriever=_StaticRetriever([[c1]]),  # type: ignore[arg-type]
+        reranker=_IdentityReranker(),  # type: ignore[arg-type]
+        gateway_client=gw_phys,  # type: ignore[arg-type]
+    )
+    res_phys = svc_phys.ask("How do Kubernetes Services route traffic?")
+    assert res_phys.status == "insufficient_context"
+    assert res_phys.termination_reason == "insufficient_context"
+    assert res_phys.query_rewrite_count == 0
+    assert res_phys.retrieval_attempt_count == 1
+    assert gw_phys.calls_used == 1
+    assert gw_phys.remaining_physical_attempts == 2
+    assert res_phys.citations == ()
+    assert res_phys.nodes_visited[-1] == "terminate_safe"

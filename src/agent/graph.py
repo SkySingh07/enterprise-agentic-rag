@@ -59,6 +59,7 @@ _DEFAULT_INSUFFICIENT_TEXT = (
 _LANGGRAPH_RECURSION_LIMIT = 20
 _ASSESSMENT_ATTEMPT_TIMEOUT_SECONDS = 10.0
 _ASSESSMENT_GENERATION_RESERVE_SECONDS = 8.0
+_MIN_REWRITE_CYCLE_OVERHEAD_SECONDS = 2.0
 _ASSESSMENT_MAX_OUTPUT_TOKENS = 256
 
 
@@ -258,6 +259,19 @@ class AgenticRAGService:
         if isinstance(remaining_phys, int) and not isinstance(remaining_phys, bool):
             return remaining_phys >= min_physical
         return True
+
+    def _generation_reserve_seconds(self) -> float:
+        total_budget = self._get_request_params().request_timeout_seconds or float(
+            self._settings.request_timeout_seconds
+        )
+        return min(_ASSESSMENT_GENERATION_RESERVE_SECONDS, total_budget * 0.3)
+
+    def _min_remaining_for_rewrite(self) -> float:
+        total_budget = self._get_request_params().request_timeout_seconds or float(
+            self._settings.request_timeout_seconds
+        )
+        rewrite_overhead = min(_MIN_REWRITE_CYCLE_OVERHEAD_SECONDS, total_budget * 0.1)
+        return self._generation_reserve_seconds() + rewrite_overhead
 
     def _node_analyze_question(self, state: AgentGraphState) -> dict[str, Any]:
         t0 = self._clock()
@@ -561,10 +575,7 @@ class AgenticRAGService:
                 "Request deadline exceeded in assess_context",
                 failure_stage="deadline",
             )
-        total_budget = self._get_request_params().request_timeout_seconds or float(
-            self._settings.request_timeout_seconds
-        )
-        gen_reserve = min(_ASSESSMENT_GENERATION_RESERVE_SECONDS, total_budget * 0.3)
+        gen_reserve = self._generation_reserve_seconds()
         assessment_budget = remaining_total - gen_reserve
         if assessment_budget <= 0.0:
             raise GatewayTimeoutError(
@@ -947,11 +958,13 @@ class AgenticRAGService:
             return "terminate_safe"
 
         max_total_attempts = 1 + self._settings.max_retrieval_retries
-        # Reserve at least 2 calls after rewrite (assess + generate) -> need >= 3 now.
+        # Reserve >= 2 calls after rewrite (assess + generate) -> need >= 3 now,
+        # plus generation reserve and rewrite/retrieval overhead before re-entry.
+        remaining_seconds = state["deadline"] - self._clock()
         if (
             state["retrieval_attempt_count"] < max_total_attempts
             and self._has_sufficient_budget_for(state, min_logical=3, min_physical=3)
-            and self._clock() <= state["deadline"]
+            and remaining_seconds > self._min_remaining_for_rewrite()
         ):
             return "rewrite_query"
         return "terminate_safe"
