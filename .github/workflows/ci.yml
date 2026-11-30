@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-unit-tests:
+    name: Lint & Offline Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    env:
+      LOGFIRE_ENABLED: "false"
+      LANGSMITH_ENABLED: "false"
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python 3.11
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.11.9"
+          python-version: "3.11"
+
+      - name: Install locked dependencies
+        run: uv sync --locked --extra ingest --extra eval --extra guardrails
+
+      - name: Run Ruff lint checks
+        run: uv run --locked --no-sync ruff check .
+
+      - name: Run offline unit tests
+        run: uv run --locked --no-sync pytest -ra -m "not local_model and not integration"
