@@ -233,8 +233,10 @@ def _build_warmed_baseline_system(
     embedder: Any,
     lexical_index: Any = None,
     lexical_index_error: str | None = None,
+    request_pacer: Any = None,
 ) -> BaselineSystemAdapter:
     from src.baseline.naive_rag import BaselineRAGService
+    from src.gateway.client import build_gateway_client
     from src.retrieval.retriever import build_retriever
 
     retriever = build_retriever(
@@ -245,9 +247,15 @@ def _build_warmed_baseline_system(
         lexical_index_error=lexical_index_error,
         allow_live_api=True,
     )
+    gateway = build_gateway_client(
+        settings,
+        allow_live_api=True,
+        request_pacer=request_pacer,
+    )
     service = BaselineRAGService(
         settings,
         retriever=retriever,
+        gateway_client=gateway,
         allow_live_api=True,
     )
     return BaselineSystemAdapter(settings, service=service, allow_live_api=True)
@@ -261,8 +269,10 @@ def _build_warmed_flashrank_system(
     reranker: Any,
     lexical_index: Any = None,
     lexical_index_error: str | None = None,
+    request_pacer: Any = None,
 ) -> FlashRankSystemAdapter:
     from src.baseline.reranked_rag import FlashRankRAGService
+    from src.gateway.client import build_gateway_client
     from src.retrieval.retriever import build_retriever
 
     retriever = build_retriever(
@@ -273,10 +283,16 @@ def _build_warmed_flashrank_system(
         lexical_index_error=lexical_index_error,
         allow_live_api=True,
     )
+    gateway = build_gateway_client(
+        settings,
+        allow_live_api=True,
+        request_pacer=request_pacer,
+    )
     service = FlashRankRAGService(
         settings,
         retriever=retriever,
         reranker=reranker,
+        gateway_client=gateway,
         allow_live_api=True,
     )
     return FlashRankSystemAdapter(settings, service=service, allow_live_api=True)
@@ -290,8 +306,10 @@ def _build_warmed_agentic_system(
     reranker: Any,
     lexical_index: Any = None,
     lexical_index_error: str | None = None,
+    request_pacer: Any = None,
 ) -> AgenticSystemAdapter:
     from src.agent.graph import AgenticRAGService
+    from src.gateway.client import build_gateway_client
     from src.retrieval.retriever import build_retriever
 
     retriever = build_retriever(
@@ -302,10 +320,16 @@ def _build_warmed_agentic_system(
         lexical_index_error=lexical_index_error,
         allow_live_api=True,
     )
+    gateway = build_gateway_client(
+        settings,
+        allow_live_api=True,
+        request_pacer=request_pacer,
+    )
     service = AgenticRAGService(
         settings,
         retriever=retriever,
         reranker=reranker,
+        gateway_client=gateway,
         allow_live_api=True,
     )
     return AgenticSystemAdapter(settings, service=service, allow_live_api=True)
@@ -549,6 +573,12 @@ def run_evaluate_cli(
         except LexicalIndexError as exc:
             lexical_index_error = str(exc)
 
+    shared_pacer = None
+    if effective_settings.eval_requests_per_minute > 0.0:
+        from src.gateway.pacing import RequestPacer
+
+        shared_pacer = RequestPacer(effective_settings.eval_requests_per_minute)
+
     if system_factory is not None:
         eval_system = system_factory(effective_settings)
     elif system == "flashrank":
@@ -559,6 +589,7 @@ def run_evaluate_cli(
             reranker=reranker,
             lexical_index=lexical_index,
             lexical_index_error=lexical_index_error,
+            request_pacer=shared_pacer,
         )
     elif system == "agentic":
         eval_system = _build_warmed_agentic_system(
@@ -568,6 +599,7 @@ def run_evaluate_cli(
             reranker=reranker,
             lexical_index=lexical_index,
             lexical_index_error=lexical_index_error,
+            request_pacer=shared_pacer,
         )
     else:
         eval_system = _build_warmed_baseline_system(
@@ -576,13 +608,9 @@ def run_evaluate_cli(
             embedder=embedder,
             lexical_index=lexical_index,
             lexical_index_error=lexical_index_error,
+            request_pacer=shared_pacer,
         )
     runner = EvaluationRunner(effective_settings, allow_live_api=True)
-    shared_pacer = None
-    if effective_settings.eval_requests_per_minute > 0.0:
-        from src.evaluation.ragas_adapter import RequestPacer
-
-        shared_pacer = RequestPacer(effective_settings.eval_requests_per_minute)
 
     try:
         run_result = runner.run(

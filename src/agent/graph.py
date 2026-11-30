@@ -200,6 +200,7 @@ class AgenticRAGService:
                 retry_count=getattr(resp, "retry_count", 0),
                 fallback_used=getattr(resp, "fallback_used", False),
                 backoff_latency_ms=getattr(resp, "backoff_latency_ms", 0.0),
+                pacing_latency_ms=getattr(resp, "pacing_latency_ms", 0.0),
             )
         return resp
 

@@ -34,6 +34,7 @@ from src.gateway.models import (
     GatewayTimeoutError,
     TokenUsage,
 )
+from src.gateway.pacing import RequestPacer
 from src.logging import get_logger
 
 logger = get_logger(__name__)
@@ -180,6 +181,7 @@ class _BaseGatewayClient:
         wall_clock: Callable[[], float] = time.time,
         prompt_version: str = "v1",
         corpus_version: str = "v1",
+        request_pacer: RequestPacer | None = None,
     ) -> None:
         self._settings = settings
         self._allow_live_api = allow_live_api
@@ -203,6 +205,7 @@ class _BaseGatewayClient:
         self._physical_attempts = 0
         self._retry_count = 0
         self._fallback_count = 0
+        self._pacing_latency_ms = 0.0
         self._cache_hits = 0
         self._exact_cache: dict[str, GatewayResponse] = {}
         self._clock = clock
@@ -211,6 +214,18 @@ class _BaseGatewayClient:
         self._wall_clock = wall_clock
         self._prompt_version = prompt_version
         self._corpus_version = corpus_version
+        self._request_pacer = request_pacer
+        self._pacing_latency_ms = 0.0
+
+    @property
+    def has_request_pacer(self) -> bool:
+        """Whether physical transport attempts are paced by an attached pacer."""
+        return self._request_pacer is not None
+
+    @property
+    def pacing_latency_ms(self) -> float:
+        """Accumulated pacing wait milliseconds in the current budget window."""
+        return round(self._pacing_latency_ms, 2)
 
     @property
     def calls_used(self) -> int:
@@ -253,6 +268,7 @@ class _BaseGatewayClient:
         self._physical_attempts = 0
         self._retry_count = 0
         self._fallback_count = 0
+        self._pacing_latency_ms = 0.0
 
     def _cache_key(self, model: str, messages: Sequence[dict[str, str]]) -> str:
         payload = {
@@ -323,6 +339,7 @@ class _BaseGatewayClient:
                         "retry_count": 0,
                         "fallback_used": False,
                         "backoff_latency_ms": 0.0,
+                        "pacing_latency_ms": 0.0,
                         "token_usage": TokenUsage(),
                     }
                 )
@@ -348,11 +365,16 @@ class _BaseGatewayClient:
         call_physical_attempts = 0
         call_retries = 0
         call_backoff_ms = 0.0
+        call_pacing_ms = 0.0
         used_fallback = False
 
         for attempt in range(max_retries + 1):
             if self._physical_attempts >= self._max_physical_attempts:
                 break
+            if self._request_pacer is not None:
+                wait_ms = self._request_pacer.wait_for_slot(deadline=effective_deadline)
+                call_pacing_ms += wait_ms
+                self._pacing_latency_ms += wait_ms
             try:
                 call_physical_attempts += 1
                 resp = self._invoke_once(
@@ -410,6 +432,12 @@ class _BaseGatewayClient:
                 and (effective_deadline - self._clock()) > 0.0
             ):
                 self._validate_provider_policy()
+                if self._request_pacer is not None:
+                    wait_ms = self._request_pacer.wait_for_slot(
+                        deadline=effective_deadline
+                    )
+                    call_pacing_ms += wait_ms
+                    self._pacing_latency_ms += wait_ms
                 self._fallback_count += 1
                 used_fallback = True
                 call_physical_attempts += 1
@@ -430,6 +458,7 @@ class _BaseGatewayClient:
                 "retry_count": call_retries,
                 "fallback_used": used_fallback,
                 "backoff_latency_ms": round(call_backoff_ms, 2),
+                "pacing_latency_ms": round(call_pacing_ms, 2),
             }
         )
 
@@ -471,6 +500,7 @@ class PortkeyGatewayClient(_BaseGatewayClient):
         wall_clock: Callable[[], float] = time.time,
         prompt_version: str = "v1",
         corpus_version: str = "v1",
+        request_pacer: RequestPacer | None = None,
     ) -> None:
         super().__init__(
             settings,
@@ -483,6 +513,7 @@ class PortkeyGatewayClient(_BaseGatewayClient):
             wall_clock=wall_clock,
             prompt_version=prompt_version,
             corpus_version=corpus_version,
+            request_pacer=request_pacer,
         )
         self._injected_client = client
         self._owned_client: Any | None = None
@@ -777,6 +808,7 @@ class DirectGeminiGatewayClient(_BaseGatewayClient):
         wall_clock: Callable[[], float] = time.time,
         prompt_version: str = "v1",
         corpus_version: str = "v1",
+        request_pacer: RequestPacer | None = None,
     ) -> None:
         super().__init__(
             settings,
@@ -789,6 +821,7 @@ class DirectGeminiGatewayClient(_BaseGatewayClient):
             wall_clock=wall_clock,
             prompt_version=prompt_version,
             corpus_version=corpus_version,
+            request_pacer=request_pacer,
         )
         self._injected_http_client = http_client
         self._owned_http_client: httpx.Client | None = None
@@ -1020,6 +1053,7 @@ def build_gateway_client(
     allow_live_api: bool = False,
     http_client: Any | None = None,
     clock: Callable[[], float] = time.monotonic,
+    request_pacer: RequestPacer | None = None,
 ) -> DirectGeminiGatewayClient | PortkeyGatewayClient:
     """Construct the explicitly configured gateway backend (no auto-fallback)."""
     if settings.llm_gateway_backend == "direct_gemini":
@@ -1028,12 +1062,14 @@ def build_gateway_client(
             allow_live_api=allow_live_api,
             http_client=http_client,
             clock=clock,
+            request_pacer=request_pacer,
         )
     if settings.llm_gateway_backend == "portkey":
         return PortkeyGatewayClient(
             settings,
             allow_live_api=allow_live_api,
             clock=clock,
+            request_pacer=request_pacer,
         )
     raise GatewayError(
         f"Unsupported llm_gateway_backend: {settings.llm_gateway_backend!r}"

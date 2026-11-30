@@ -214,6 +214,7 @@ class BaselineGenerator:
                 retry_count=getattr(gateway_resp, "retry_count", 0),
                 fallback_used=getattr(gateway_resp, "fallback_used", False),
                 backoff_latency_ms=getattr(gateway_resp, "backoff_latency_ms", 0.0),
+                pacing_latency_ms=getattr(gateway_resp, "pacing_latency_ms", 0.0),
             )
             telemetry.mark_generation_response(
                 cache_hit=cache_hit,

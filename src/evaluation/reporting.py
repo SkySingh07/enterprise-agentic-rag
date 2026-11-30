@@ -66,6 +66,8 @@ class EvaluationRunMetadata(BaseModel):
     judge_config: dict[str, Any] | None = None
     budget_settings: dict[str, Any]
     warmup_duration_ms: float | None = None
+    effective_eval_requests_per_minute: float | None = None
+    total_pacing_latency_ms: float | None = None
     semantic_skipped_reason: str | None = None
     selected_question_ids: tuple[str, ...]
     attempted_count: int
@@ -184,6 +186,19 @@ def build_run_metadata(
 
     return EvaluationRunMetadata(
         run_id=run_id,
+        effective_eval_requests_per_minute=snap.eval_requests_per_minute,
+        total_pacing_latency_ms=(
+            round(
+                sum(
+                    r.pacing_latency_ms
+                    for r in run_result.records
+                    if r.pacing_latency_ms is not None
+                ),
+                2,
+            )
+            if any(r.pacing_latency_ms is not None for r in run_result.records)
+            else None
+        ),
         started_at=run_result.started_at,
         completed_at=semantic_report.completed_at
         if semantic_report is not None
@@ -781,14 +796,47 @@ def aggregate_evaluation_batches(
     dataset: EvaluationDataset,
     *,
     k: int,
+    metadata_list: Sequence[EvaluationRunMetadata] | None = None,
 ) -> tuple[EvaluationRunResult, EvaluationMetricsReport]:
     """Combine non-overlapping EvaluationRunResult batches and recompute metrics.
 
-    Rejects duplicate question IDs or incompatible system, dataset, or
-    configuration snapshots rather than averaging batch-level averages.
+    Rejects duplicate question IDs or incompatible system, dataset,
+    configuration snapshots, Git revisions, or model revisions rather than
+    averaging batch-level averages.
     """
     if not batches:
         raise EvaluationError("At least one evaluation batch is required")
+
+    if metadata_list is not None:
+        if len(metadata_list) != len(batches):
+            raise EvaluationError("metadata_list length must match batches length")
+        m0 = metadata_list[0]
+        emb0 = m0.embedding_config.get("embedding_revision")
+        rr0 = (
+            m0.reranker_config.get("model_name")
+            if isinstance(m0.reranker_config, dict)
+            else None
+        )
+        for m in metadata_list[1:]:
+            if m.git_commit_sha != m0.git_commit_sha or m.git_dirty != m0.git_dirty:
+                raise EvaluationError(
+                    "Cannot aggregate batches with incompatible "
+                    "Git revision or dirty state"
+                )
+            emb_m = m.embedding_config.get("embedding_revision")
+            if emb_m != emb0:
+                raise EvaluationError(
+                    "Cannot aggregate batches with incompatible embedding_revision"
+                )
+            rr_m = (
+                m.reranker_config.get("model_name")
+                if isinstance(m.reranker_config, dict)
+                else None
+            )
+            if rr_m != rr0:
+                raise EvaluationError(
+                    "Cannot aggregate batches with incompatible reranker model"
+                )
 
     first = batches[0]
     seen_ids: set[str] = set()

@@ -98,6 +98,8 @@ class OperationalMetricsSummary(BaseModel):
     retrieval_latency: LatencyStats
     generation_latency: LatencyStats
     total_latency: LatencyStats
+    pacing_latency: LatencyStats | None = None
+    adjusted_latency_excl_pacing: LatencyStats | None = None
     prompt_tokens: CountMetricStats
     completion_tokens: CountMetricStats
     total_tokens: CountMetricStats

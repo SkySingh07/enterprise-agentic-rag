@@ -113,6 +113,7 @@ class ExecutionTelemetrySnapshot(BaseModel):
     rerank_latency_ms: float | None = Field(default=None, ge=0.0)
     generation_latency_ms: float | None = Field(default=None, ge=0.0)
     backoff_latency_ms: float | None = Field(default=None, ge=0.0)
+    pacing_latency_ms: float | None = Field(default=None, ge=0.0)
     total_latency_ms: float | None = Field(default=None, ge=0.0)
 
     assessment_outcomes: tuple[str, ...] = ()
@@ -237,6 +238,7 @@ class ExecutionTelemetryTracker:
         self._rerank_latency_ms: float | None = None
         self._generation_latency_ms: float | None = None
         self._backoff_latency_ms: float | None = None
+        self._pacing_latency_ms: float | None = None
         self._assessment_outcomes: list[str] = []
 
         self._token_usage: TokenUsage | None = None
@@ -518,10 +520,14 @@ class ExecutionTelemetryTracker:
         retry_count: int = 0,
         fallback_used: bool = False,
         backoff_latency_ms: float = 0.0,
+        pacing_latency_ms: float = 0.0,
     ) -> None:
         if backoff_latency_ms > 0.0:
             prev_b = self._backoff_latency_ms or 0.0
             self._backoff_latency_ms = round(prev_b + backoff_latency_ms, 2)
+        if pacing_latency_ms > 0.0:
+            prev_p = self._pacing_latency_ms or 0.0
+            self._pacing_latency_ms = round(prev_p + pacing_latency_ms, 2)
         if not cache_hit:
             failed_before_success = retry_count + (1 if fallback_used else 0)
             if failed_before_success > 0:
@@ -725,6 +731,7 @@ class ExecutionTelemetryTracker:
             rerank_latency_ms=self._rerank_latency_ms,
             generation_latency_ms=self._generation_latency_ms,
             backoff_latency_ms=self._backoff_latency_ms,
+            pacing_latency_ms=self._pacing_latency_ms,
             total_latency_ms=total_ms,
             assessment_outcomes=tuple(self._assessment_outcomes),
             token_usage=self._token_usage,

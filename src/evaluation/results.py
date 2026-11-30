@@ -83,7 +83,9 @@ class SystemEvaluationOutput(BaseModel):
     retrieval_latency_ms: float | None = Field(default=None, ge=0.0)
     rerank_latency_ms: float | None = Field(default=None, ge=0.0)
     generation_latency_ms: float | None = Field(default=None, ge=0.0)
+    pacing_latency_ms: float | None = Field(default=None, ge=0.0)
     total_latency_ms: float | None = Field(default=None, ge=0.0)
+    adjusted_latency_ms_excl_pacing: float | None = Field(default=None, ge=0.0)
     provider: str | None = None
     model: str | None = None
     token_usage: TokenUsage | None = None
@@ -122,7 +124,9 @@ class QuestionEvaluationRecord(BaseModel):
     retrieval_latency_ms: float | None = Field(default=None, ge=0.0)
     rerank_latency_ms: float | None = Field(default=None, ge=0.0)
     generation_latency_ms: float | None = Field(default=None, ge=0.0)
+    pacing_latency_ms: float | None = Field(default=None, ge=0.0)
     total_latency_ms: float | None = Field(default=None, ge=0.0)
+    adjusted_latency_ms_excl_pacing: float | None = Field(default=None, ge=0.0)
     provider: str | None = None
     model: str | None = None
     token_usage: TokenUsage | None = None
@@ -202,6 +206,7 @@ class EvaluationRunConfigSnapshot(BaseModel):
     portkey_cache_enabled: bool | None = None
     guardrails_enabled: bool | None = None
     guardrails_use_nemo_runtime: bool | None = None
+    eval_requests_per_minute: float | None = None
     allow_live_api: bool
 
 

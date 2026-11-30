@@ -39,3 +39,9 @@ uv run --locked --extra ingest --extra eval --extra guardrails python scripts/ev
 
 ## 4. Proposed Live Commands (Requires Explicit Approval)
 Append `--live --acknowledge-free-tier-eligibility` to the Stage 1 commands above, then run Stage 2 on the remaining 24 `v2_dev_questions.json` questions (`--start-index 0 --max-questions 12` / batching or `--question-id` excluding the 6 pilot IDs) and aggregate non-overlapping batches with `aggregate_evaluation_batches()`.
+
+## 5. Physical Pacing & Execution Notes
+- **Shared Transport-Boundary Pacing:** `scripts/evaluate.py` attaches one process-local `RequestPacer` (`eval_requests_per_minute=12.0`, `5.0s` min interval) to both the generation gateway client and `BudgetedEvalGateway`, pacing every outbound HTTP attempt (including System C multi-step calls, retries, and fallbacks) without double-pacing at question/logical boundaries.
+- **Sequential Execution Only:** Run the 6 pilot configurations sequentially (never concurrently in parallel terminals) because `RequestPacer` is process-local.
+- **Per-Namespace Override Check:** Passing `--candidate-top-k 20` on `flashrank`/`agentic` automatically sets `per_namespace_top_k=max(5, 20)=20` without silently reducing the candidate pool.
+- **Latency Interpretation:** Reports include both actual elapsed `total_latency` and `adjusted_latency_excl_pacing` (an adjusted estimate subtracting measured pacing waits, not measured unthrottled production latency). Pacing waits consume `request_timeout_seconds` (`30s`), which may increase timeouts on multi-call System C runs.

@@ -505,6 +505,12 @@ def evaluate_run(
             [r.generation_latency_ms for r in run.records]
         ),
         total_latency=_compute_latency_stats([r.total_latency_ms for r in run.records]),
+        pacing_latency=_compute_latency_stats(
+            [r.pacing_latency_ms for r in run.records]
+        ),
+        adjusted_latency_excl_pacing=_compute_latency_stats(
+            [r.adjusted_latency_ms_excl_pacing for r in run.records]
+        ),
         prompt_tokens=_compute_count_stats(
             [
                 r.token_usage.prompt_tokens if r.token_usage is not None else None

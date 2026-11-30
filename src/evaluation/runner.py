@@ -66,6 +66,7 @@ class PartialEvaluationTelemetry(BaseModel):
     retrieval_latency_ms: float | None = None
     rerank_latency_ms: float | None = None
     generation_latency_ms: float | None = None
+    pacing_latency_ms: float | None = None
     total_latency_ms: float | None = None
     provider: str | None = None
     model: str | None = None
@@ -202,6 +203,7 @@ def _normalize_partial_telemetry(
             retrieval_latency_ms=ret_ms,
             rerank_latency_ms=partial.rerank_latency_ms,
             generation_latency_ms=partial.generation_latency_ms,
+            pacing_latency_ms=partial.pacing_latency_ms,
             total_latency_ms=partial.total_latency_ms,
             provider=partial.provider,
             model=partial.model,
@@ -337,6 +339,12 @@ class BaselineSystemAdapter:
         result = self._service.ask(question)
         return _map_baseline_result(result)
 
+    @property
+    def uses_transport_pacing(self) -> bool:
+        """Whether the wrapped service paces outbound transport attempts."""
+        gw = getattr(self._service, "_gateway", None)
+        return bool(getattr(gw, "has_request_pacer", False))
+
     def consume_last_partial_telemetry(self) -> PartialEvaluationTelemetry | None:
         """Extract typed partial telemetry after a failed ask() call."""
         return _extract_partial_telemetry(self._service)
@@ -373,6 +381,12 @@ class FlashRankSystemAdapter:
         """Pass only the raw question string to FlashRankRAGService."""
         result = self._service.ask(question)
         return _map_baseline_result(result)
+
+    @property
+    def uses_transport_pacing(self) -> bool:
+        """Whether the wrapped service paces outbound transport attempts."""
+        gw = getattr(self._service, "_gateway", None)
+        return bool(getattr(gw, "has_request_pacer", False))
 
     def consume_last_partial_telemetry(self) -> PartialEvaluationTelemetry | None:
         """Extract typed partial telemetry after a failed ask() call."""
@@ -444,6 +458,12 @@ class AgenticSystemAdapter:
         """Pass only the raw question string to AgenticRAGService."""
         result = self._service.ask(question)
         return _map_agentic_result(result)
+
+    @property
+    def uses_transport_pacing(self) -> bool:
+        """Whether the wrapped service paces outbound transport attempts."""
+        gw = getattr(self._service, "_gateway", None)
+        return bool(getattr(gw, "has_request_pacer", False))
 
     def consume_last_partial_telemetry(self) -> PartialEvaluationTelemetry | None:
         """Extract typed partial telemetry after a failed ask() call."""
@@ -572,6 +592,7 @@ def _build_config_snapshot(
         portkey_cache_enabled=settings.portkey_cache_enabled,
         guardrails_enabled=settings.guardrails_enabled,
         guardrails_use_nemo_runtime=settings.guardrails_use_nemo_runtime,
+        eval_requests_per_minute=settings.eval_requests_per_minute,
         allow_live_api=allow_live_api,
     )
 
@@ -644,7 +665,9 @@ class EvaluationRunner:
                 continue
 
             attempted_count += 1
-            if pacer is not None:
+            if pacer is not None and not getattr(
+                system, "uses_transport_pacing", False
+            ):
                 pacer.wait_for_slot()
             retained_partial: PartialEvaluationTelemetry | None = None
             partial_consumed = False
@@ -673,6 +696,17 @@ class EvaluationRunner:
                 out = system.evaluate_question(q.question)
                 extra_partial = _consume_once()
 
+                pacing_ms = (
+                    extra_partial.pacing_latency_ms
+                    if extra_partial is not None
+                    else None
+                )
+                adj_ms = (
+                    round(max(0.0, out.total_latency_ms - pacing_ms), 2)
+                    if out.total_latency_ms is not None and pacing_ms is not None
+                    else None
+                )
+
                 record = QuestionEvaluationRecord(
                     question_id=q.question_id,
                     question=q.question,
@@ -687,7 +721,9 @@ class EvaluationRunner:
                     retrieval_latency_ms=out.retrieval_latency_ms,
                     rerank_latency_ms=out.rerank_latency_ms,
                     generation_latency_ms=out.generation_latency_ms,
+                    pacing_latency_ms=pacing_ms,
                     total_latency_ms=out.total_latency_ms,
+                    adjusted_latency_ms_excl_pacing=adj_ms,
                     provider=out.provider,
                     model=out.model,
                     token_usage=out.token_usage,
@@ -867,8 +903,25 @@ class EvaluationRunner:
                             if partial is not None
                             else None
                         ),
+                        pacing_latency_ms=(
+                            partial.pacing_latency_ms if partial is not None else None
+                        ),
                         total_latency_ms=(
                             partial.total_latency_ms if partial is not None else None
+                        ),
+                        adjusted_latency_ms_excl_pacing=(
+                            round(
+                                max(
+                                    0.0,
+                                    partial.total_latency_ms
+                                    - partial.pacing_latency_ms,
+                                ),
+                                2,
+                            )
+                            if partial is not None
+                            and partial.total_latency_ms is not None
+                            and partial.pacing_latency_ms is not None
+                            else None
                         ),
                         provider=partial.provider if partial is not None else None,
                         model=partial.model if partial is not None else None,

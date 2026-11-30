@@ -29,6 +29,7 @@ from src.gateway.models import (
     GatewayTimeoutError,
     TokenUsage,
 )
+from src.gateway.pacing import RequestPacer
 from src.ingestion.embedder import EmbeddingBackend, SentenceTransformerEmbedder
 from src.ingestion.tokenizer import HuggingFaceFastTokenizer, TokenizerAdapter
 from src.retrieval.retriever import embed_query
@@ -69,61 +70,6 @@ def _strip_json_fences(raw: str) -> str:
     return cleaned
 
 
-class RequestPacer:
-    """Thread-safe sequential RPM pacer shared across benchmark stages."""
-
-    def __init__(
-        self,
-        requests_per_minute: float,
-        *,
-        clock: Callable[[], float] = time.monotonic,
-        sleep_fn: Callable[[float], None] = time.sleep,
-    ) -> None:
-        if requests_per_minute < 0.0:
-            raise ValueError("requests_per_minute must be >= 0")
-        self._rpm = float(requests_per_minute)
-        self._min_interval = (60.0 / self._rpm) if self._rpm > 0.0 else 0.0
-        self._clock = clock
-        self._sleep = sleep_fn
-        self._lock = threading.Lock()
-        self._last_attempt_at: float | None = None
-
-    @property
-    def requests_per_minute(self) -> float:
-        return self._rpm
-
-    @property
-    def min_interval_seconds(self) -> float:
-        return self._min_interval
-
-    def wait_for_slot(self, *, deadline: float | None = None) -> None:
-        """Pace the next attempted provider submission while respecting deadline."""
-        with self._lock:
-            now = self._clock()
-            if deadline is not None and now > deadline:
-                raise GatewayTimeoutError(
-                    "Evaluation deadline exceeded before pacing",
-                    failure_stage="deadline",
-                )
-            if self._min_interval > 0.0 and self._last_attempt_at is not None:
-                elapsed = now - self._last_attempt_at
-                wait = max(0.0, self._min_interval - elapsed)
-                if wait > 0.0:
-                    if deadline is not None and (now + wait) > deadline:
-                        raise GatewayTimeoutError(
-                            "Evaluation pacing wait would exceed deadline",
-                            failure_stage="deadline",
-                        )
-                    self._sleep(wait)
-                    now = self._clock()
-                    if deadline is not None and now > deadline:
-                        raise GatewayTimeoutError(
-                            "Evaluation deadline exceeded after pacing",
-                            failure_stage="deadline",
-                        )
-            self._last_attempt_at = now
-
-
 class BudgetedEvalGateway:
     """Thread-safe semantic-eval gateway enforcing budgets, deadlines, and pacing.
 
@@ -155,10 +101,20 @@ class BudgetedEvalGateway:
                 "Zero-budget configuration cannot select a non-direct backend",
                 failure_stage="gateway_auth",
             )
+        self._pacer = pacer or (
+            RequestPacer(
+                settings.eval_requests_per_minute,
+                clock=clock,
+                sleep_fn=sleep_fn,
+            )
+            if settings.eval_requests_per_minute > 0.0
+            else None
+        )
         self._gateway = gateway_client or build_gateway_client(
             settings,
             allow_live_api=allow_live_api,
             clock=clock,
+            request_pacer=self._pacer,
         )
         self._max_q = (
             max_calls_per_question
@@ -174,15 +130,6 @@ class BudgetedEvalGateway:
             float(eval_call_timeout_seconds)
             if eval_call_timeout_seconds is not None
             else float(settings.eval_call_timeout_seconds)
-        )
-        self._pacer = pacer or (
-            RequestPacer(
-                settings.eval_requests_per_minute,
-                clock=clock,
-                sleep_fn=sleep_fn,
-            )
-            if settings.eval_requests_per_minute > 0.0
-            else None
         )
         self._clock = clock
         self._lock = threading.Lock()
@@ -306,7 +253,9 @@ class BudgetedEvalGateway:
                     failure_stage="deadline",
                 )
 
-            if self._pacer is not None:
+            if self._pacer is not None and not getattr(
+                self._gateway, "has_request_pacer", False
+            ):
                 try:
                     self._pacer.wait_for_slot(deadline=outer_deadline)
                 except GatewayTimeoutError:

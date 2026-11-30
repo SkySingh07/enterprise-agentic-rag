@@ -69,3 +69,4 @@ class GatewayResponse(BaseModel):
     retry_count: int = Field(default=0, ge=0)
     fallback_used: bool = False
     backoff_latency_ms: float = Field(default=0.0, ge=0.0)
+    pacing_latency_ms: float = Field(default=0.0, ge=0.0)
