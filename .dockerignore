@@ -8,8 +8,11 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+models/
 data/raw/
 data/processed/
 data/evaluation_runs/
+tests/
+docs/
 logs/
 .ipynb_checkpoints/
