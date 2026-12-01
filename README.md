@@ -1,245 +1,166 @@
-# Enterprise Agentic RAG — Guardrails, LLM Gateway & Evals
+# Enterprise Agentic RAG — Guardrails, LLM Gateway & Evals (V2)
 
-A production-style technical documentation assistant over official **Kubernetes** and **computer networking** (TCP RFC 9293, IPv4 RFC 791, VXLAN RFC 7348, BGP RFC 4271) documentation, featuring three progressive RAG architectures (**System A: Baseline**, **System B: FlashRank Reranking**, **System C: LangGraph Agentic RAG**), **NeMo Guardrails**, **self-hosted Portkey LLM Gateway**, **Logfire & LangSmith observability**, **RAGAS + LLM-as-a-Judge evaluation**, **FastAPI**, **Streamlit**, and **Docker Compose**.
+A completed engineering and evaluation portfolio project building a controlled, three-architecture technical documentation assistant over official **Kubernetes** and **computer networking** (TCP RFC 9293, IPv4 RFC 791, VXLAN RFC 7348, BGP-4 RFC 4271) documentation. The repository implements **System A (Baseline Vector RAG)**, **System B (FlashRank Cross-Encoder Reranking)**, and **System C (LangGraph Agentic RAG)** behind shared deterministic guardrails, a centralized LLM gateway layer, request-scoped telemetry, FastAPI/Streamlit interfaces, Docker Compose packaging, and reproducible development and held-out evaluations.
+
+> [!NOTE]
+> **Portfolio Scope:** V2 is a completed research and engineering portfolio project evaluated under free-tier quotas and offline regression suites—**not** a production-ready system. See [Known Limitations](#known-limitations) and [docs/BENCHMARK_RESULTS_V2.md](docs/BENCHMARK_RESULTS_V2.md) for explicit verification boundaries.
 
 ---
 
-## Architecture Overview
+## Architecture & Three-System Comparison
 
 ```mermaid
 flowchart TD
-    UI["Streamlit UI (:8501)"] -->|POST /ask| API["FastAPI Backend (:8000)"]
-    API --> GR_IN["Input Guardrail (0 LLM calls)"]
+    UI["Streamlit UI (:8501)"] -->|POST /ask| API["FastAPI Backend (:8000)\nAuth, Rate Limit, Admission Gate"]
+    API --> GR_IN["Input Guardrail\n(deterministic_actions, 0 LLM calls)"]
     GR_IN -->|Blocked| TERM["Safe Refusal"]
-    GR_IN -->|Allowed| AGENT["LangGraph StateGraph (System C)"]
-    AGENT --> ANALYZE["1. Analyze Question (in_domain / ambiguous / off_topic)"]
-    ANALYZE --> RETRIEVE["2. Pinecone Dense Retrieval (MiniLM 384d, top-10)"]
-    RETRIEVE --> RERANK["3. FlashRank Cross-Encoder Rerank (top-5)"]
-    RERANK --> GR_RET["Retrieval Guardrail (Quarantine Indirect Injections)"]
-    GR_RET --> ASSESS["4. Assess Relevance & Sufficiency vs original_question"]
-    ASSESS -->|Sufficient| GEN["5. Grounded Generator + [S<n>] Citation Validator"]
-    ASSESS -->|Insufficient & Budget OK| REWRITE["Rewrite Query (max 2 retries)"] --> RETRIEVE
-    GEN --> GR_OUT["Output Guardrail (Secret Leak Check)"] --> RESP["Structured Response"]
-    GEN -.-> GW["Direct Gemini / Self-Hosted Portkey Gateway"]
-    API -.-> OBS["Logfire & LangSmith (Opt-in, Privacy-Redacted)"]
+    GR_IN -->|Allowed| SYS{"Selected System\n(A / B / C)"}
+    SYS -->|"A: baseline"| RET_A["Pinecone Dense (top-5)\nRanked Context"]
+    SYS -->|"B: flashrank"| RET_B["Pinecone Dense (top-10)\n-> FlashRank (top-5)"]
+    SYS -->|"C: agentic (default)"| AGENT["LangGraph StateGraph\nIntent Triage -> Retrieve/Rerank -> Assess -> Rewrite (<=2)"]
+    RET_A & RET_B & AGENT --> GR_RET["Retrieval Guardrail\n(Quarantine Untrusted Chunks)"]
+    GR_RET --> GEN["Grounded Generator + [S<n>] Citation Validator"]
+    GEN --> GR_OUT["Output Guardrail\n(Secret & Credential Check)"] --> RESP["Structured Response + Telemetry"]
+    GEN -.-> GW["Direct Gemini (default) / Self-Hosted Portkey"]
+    API -.-> OBS["structlog + Opt-in Logfire / LangSmith (disabled by default)"]
 ```
 
----
-
-## Technology Stack
-
-| Layer | Technology |
-|---|---|
-| **API & UI** | FastAPI `0.165.0`, Uvicorn `0.54.0`, Streamlit `1.67.0` |
-| **Orchestration** | LangGraph `1.2.24` (typed `StateGraph`, deterministic routing, `recursion_limit=20`) |
-| **Embeddings & Vector DB** | `sentence-transformers/all-MiniLM-L6-v2` (CPU, 384d), Pinecone Serverless |
-| **Reranking** | FlashRank `0.2.10` (`ms-marco-MiniLM-L-12-v2`, CPU ONNX) |
-| **LLM Gateway** | Direct Gemini (`gemini-3.1-flash-lite` default) & self-hosted Portkey (`portkey-ai`) |
-| **Security** | NeMo Guardrails `0.25.0` (input/retrieval/output rails + deterministic actions) |
-| **Observability** | `structlog`, Pydantic Logfire `6.0.1`, LangSmith `0.16.2` (disabled by default) |
-| **Evaluation** | Deterministic metrics + `ragas==0.4.4` + custom structured LLM-as-a-Judge |
-| **Tooling** | Python `3.11.15`, `uv`, Pydantic v2, Pytest, Ruff, Docker Compose |
-
----
-
-## System A vs. System B vs. System C
-
-| Feature | System A (`baseline`) | System B (`flashrank`) | System C (`agentic`, Default) |
+| Feature | System A (`baseline`) | System B (`flashrank`) | System C (`agentic`, Default API) |
 |---|---|---|---|
-| **Retrieval** | Pinecone top-5 | Pinecone top-10 candidates | Pinecone top-10, deduplicated across retries |
-| **Reranking** | None | FlashRank top-5 | FlashRank top-5 against `original_question` |
-| **Triage & Grading** | None | None | Intent triage + combined relevance/sufficiency |
-| **Query Rewriting** | None | None | Up to 2 rewrites (3 total attempts) |
-| **Guardrails** | Prompt untrusted tags | Prompt untrusted tags | Input, retrieval quarantine, output secret checks |
-| **Shared Limits** | 30s deadline, 1 call | 30s deadline, 1 call | 30s deadline, 8 logical LLM calls |
+| **Retrieval** | Pinecone dense (`per_ns_top_k=5`, `top_k=5`) | Pinecone dense (`per_ns_top_k=10`, `candidate_top_k=10`) | Pinecone dense (`per_ns_top_k=10`, cumulative across retries) |
+| **Reranking** | None | FlashRank `ms-marco-MiniLM-L-12-v2` (`top_k=5`) | FlashRank `ms-marco-MiniLM-L-12-v2` vs. `original_question` |
+| **Intent & Assessment** | None | None | Intent triage (`fast=false` default; `fast=true` in V2 held-out) + strict `assess_context` |
+| **Query Rewriting** | None | None | Up to `2` rewrites (`3` retrieval attempts max) |
+| **Guardrails** | Shared input, retrieval quarantine & output (`0` LLM calls) | Same shared deterministic guardrails | Same shared deterministic guardrails |
+| **Budgets & Deadlines** | `30s` deadline, `1` LLM call | `30s` deadline, `1` LLM call | `30s` deadline, `8` logical calls, `16` physical attempts |
 
-### Observed Held-Out Benchmark Results (`test` Split — 30 Questions)
-
-> **Note:** Held-out results are aggregated directly across all `30` individual question records (`3` batches of `10` questions per system, Git commit `8e444c8`, `dirty=False`) under matched retrieval (`candidate_top_k=10`, `top_k=5`) and `gemini-3.1-flash-lite`. See [docs/BENCHMARK_RESULTS.md](file:///c:/Users/HP/Projects/enterprise-agentic-rag/docs/BENCHMARK_RESULTS.md) for the full per-category breakdown, development split comparison, and methodology notes.
-
-| Metric | System A (Baseline) | System B (FlashRank) | System C (Agentic) |
-|---|---:|---:|---:|
-| **Completed / Attempted** | **27 / 30** (90.0%) | 24 / 30 (80.0%) | 20 / 30 (66.7%) |
-| **Strict Behavior Accuracy** | **0.6000** | 0.5000 | **0.6000** |
-| **Binary Accuracy** | **0.7333** | 0.6667 | 0.6667 |
-| **Document Precision@5** | 0.8704 (18/18) | 0.8148 (18/18) | **0.9167 (18/18)** |
-| **Document Recall@5** | **0.9722 (18/18)** | 0.9444 (18/18) | 0.9167 (18/18) |
-| **Retrieved Evidence Recall** | 0.7500 (18/18) | **0.8056 (18/18)** | **0.8056 (18/18)** |
-| **Supplied Evidence Recall** | 0.7941 (17/18) | 0.8214 (14/18) | **0.9545 (11/18)** |
-| **Citation Evidence Overlap** | 0.7304 (17/17) | 0.7857 (14/14) | **0.9394 (11/11)** |
-| **RAGAS Faithfulness** | 0.9364 (11/16) | 0.9286 (7/16) | **0.9444 (9/11)** |
-| **RAGAS Answer Relevancy** | **0.8480 (15/16)** | 0.8383 (10/16) | 0.8448 (10/11) |
-| **RAGAS Context Precision** | 0.5576 (11/17) | N/A (0/14) | **1.0000 (10/11)** |
-| **RAGAS Context Recall** | 0.7059 (17/17) | 0.8636 (11/14) | **0.9000 (10/11)** |
-| **Judge Correctness / Completeness** | 1.0000 / 0.9615 (13/14) | 1.0000 / 0.9375 (8/13) | **1.0000 / 1.0000 (8/11)** |
-| **Mean / p95 Total Latency (ms)** | **5048.15 / 9386.90** (`27/30`) | 7125.71 / 15516.60 (`24/30`) | 8944.75 / 18852.35 (`20/30`) |
-| **Gen LLM Calls (Total / Mean)** | 30 / 1.00 | 30 / 1.00 | 78 / 2.60 |
-
-### Observed Development Benchmark Results (`dev` Split — 15 Questions)
-
-> **Note:** Development results are from `data/evaluation/dev_questions.json` (`15` questions) under matched retrieval (`candidate_top_k=10`, `top_k=5`) and `gemini-3.1-flash-lite` (`12.0 RPM` pacing).
-
-| Metric | System A (`20261128T105415Z_...`) | System B (`20261128T104152Z_...`) | System C (`20261128T141141Z_...`) |
-|---|---:|---:|---:|
-| **Completed / Selected** | 13 / 15 | 13 / 15 | 12 / 15 |
-| **Strict Behavior Accuracy** | 0.4667 | 0.6000 | **0.6667** |
-| **Binary Accuracy** | 0.6000 | 0.6667 | **0.7333** |
-| **Document Precision@5** | 0.7407 (9/9) | 0.7593 (9/9) | **0.9286 (7/9)** |
-| **Document Recall@5** | 0.9444 (9/9) | 0.9444 (9/9) | **1.0000 (7/9)** |
-| **Retrieved Evidence Recall** | 0.7778 (9/9) | 0.8889 (9/9) | **0.9286 (7/9)** |
-| **Supplied Evidence Recall** | 0.7143 (7/9) | **0.8750 (8/9)** | 0.7500 (6/9) |
-| **Citation Evidence Overlap** | 0.6190 (7/7) | **0.7083 (8/8)** | 0.6667 (5/5) |
-| **RAGAS Faithfulness** | **1.0000 (5/7)** | 0.9345 (6/9) | 0.7500 (4/5) |
-| **RAGAS Answer Relevancy** | 0.8505 (7/7) | 0.8605 (8/9) | **0.8719 (4/5)** |
-| **RAGAS Context Precision** | 0.5714 (7/7) | **0.8194 (6/8)** | 0.8000 (5/6) |
-| **RAGAS Context Recall** | 0.7857 (7/7) | 0.8571 (7/8) | **0.9167 (6/6)** |
-| **Judge Correctness / Completeness** | 1.0000 (4/5) | 1.0000 (7/7) | 1.0000 (5/5) |
-| **Mean Total Latency (ms)** | 4114.38 (13/15) | 8045.62 (13/15) | 9472.50 (12/15) |
-
-> **Benchmark Limitations:** Systems A, B, and C each experienced transient free-tier Gemini `503` / generation failures and timeouts (`test`: `3/30` A, `6/30` B, `10/30` C; `dev`: `2/15` A, `2/15` B, `3/15` C), producing differing observation counts across conditional metrics. Unavailable metrics are reported as `N/A` and never coerced to `0` (in held-out System B, all `14` applicable `ragas_context_precision` evaluations failed due to `8` `GatewayTimeoutError` deadline expirations and `6` HTTP `503` `GatewayError` responses). Additionally, `AgenticSystemAdapter.consume_last_partial_telemetry` does not record `query_rewrite_count` or `retrieval_attempt_count` on failed System C calls (`None` on all `10` failed held-out runs, even when up to `6` LLM calls ran before failure), so held-out rewrite/attempt counts reflect the `20` completed runs only; see [docs/BENCHMARK_RESULTS.md](file:///c:/Users/HP/Projects/enterprise-agentic-rag/docs/BENCHMARK_RESULTS.md) for details.
+Opt-in V2 retrieval features (`RETRIEVAL_STRATEGY=hybrid` Okapi BM25 + RRF fusion, `CONTEXT_SELECTION_STRATEGY=overlap_aware`, and `AGENTIC_FAST_INTENT_ROUTING_ENABLED=true`) default to off (`dense`, `ranked`, `false`) in [config/settings.py](config/settings.py).
 
 ---
 
-## Installation & Environment Configuration
+## Technology Stack & Validation Status
+
+| Layer | Technology & Version | Validation Status |
+|---|---|---|
+| **API & UI** | FastAPI `>=0.165.0`, Uvicorn `>=0.54.0`, Streamlit `>=1.67.0` | Offline FastAPI + Streamlit `AppTest` verified; live browser DOM unverified |
+| **Orchestration** | LangGraph `>=1.2.24` (`StateGraph`, `recursion_limit=20`) | Tested offline & benchmarked live in M3/M4.1 |
+| **Embeddings & Vector DB** | `all-MiniLM-L6-v2` (`384d`, CPU), Pinecone Serverless | `9` docs / `994` vectors indexed (`ns-kubernetes`, `ns-networking`); `3` Intel PDFs deferred |
+| **Reranking** | FlashRank `>=0.2.10` (`ms-marco-MiniLM-L-12-v2`, CPU ONNX) | Offline & live benchmarked |
+| **LLM Gateway** | `direct_gemini` (`gemini-3.1-flash-lite`) & `portkey-ai` `>=2.3.4` | `direct_gemini` live-benchmarked; Portkey verified via mock upstream (`disabled` cache / `400` fallback; live Gemini transport unverified) |
+| **Security Perimeter** | Deterministic Python rails + optional `nemoguardrails>=0.25.0` | `deterministic_actions` active (`0` LLM calls); `RailsConfig` loads in Linux Docker, Colang runtime blocking **not** integrated |
+| **Observability** | `structlog>=26.1.0`, `logfire>=6.0.1`, LangSmith `RunTree` | Offline `InMemorySpanExporter` & `RunTree` verified; disabled by default; cloud export unverified |
+| **Evaluation** | Deterministic metrics + `ragas>=0.4.4` + structured judge | Live V1 (`dev`/`test`) & V2 (`dev`/`test`) complete |
+| **Containers & CI** | Docker Compose, `uv==0.11.9`, Ruff `>=0.17.6`, Pytest `>=9.2.0` | Offline Docker build/health/auth verified; local CI checks pass; remote GitHub Actions unverified until push |
+
+---
+
+## Held-Out V2 Benchmark Results (`v2_test_questions.json`, `n=45`)
+
+Evaluated on frozen revision `6c3f67c0561b8114b1080277254c17caebef9f59` (`git_dirty=false`, dataset SHA-256 `258e485c9ef069006a5fd5a246da9ae2219cc2447049c5760e23233dc8d9b644`) using `gemini-3.1-flash-lite` (`temp=0.0`, `12.0 RPM` pacing, caching disabled). All attempted generation failures are preserved in operational and end-to-end accuracy metrics; semantic means exclude missing (`failed`) and `not_applicable` observations.
+
+| Metric | System A (`baseline`) | System B (`flashrank`) | System C (`agentic`) |
+|---|---:|---:|---:|
+| **Completed / Attempted (Failed)** | **35 / 45** (`10`) | **35 / 45** (`10`) | 30 / 45 (`15`) |
+| **Strict Behavior Accuracy** *(all 45)* | 44.44% | 48.89% | **64.44%** |
+| **Binary Decision Accuracy** *(all 45)* | 60.00% | **66.67%** | 64.44% |
+| **Citation Validity** (`obs/app`) | 100.00% (`25/25`) | 100.00% (`27/27`) | 100.00% (`18/18`) |
+| **Citation Evidence Overlap** (`obs/app`) | 0.6583 (`20/20`) | 0.6894 (`22/22`) | **0.9167 (`18/18`)** |
+| **RAGAS Faithfulness** (`obs/app`) | 0.8824 (`17/19`) | 0.9430 (`19/20`) | **0.9657 (`17/18`)** |
+| **RAGAS Answer Relevancy** (`obs/app`) | 0.8174 (`19/19`) | 0.7829 (`20/20`) | **0.8330 (`17/18`)** |
+| **RAGAS Context Precision** (`obs/app`) | 0.5632 (`19/21`) | 0.7944 (`17/23`) | **0.9000 (`13/19`)** |
+| **RAGAS Context Recall** (`obs/app`) | 0.6667 (`21/21`) | 0.6818 (`22/23`) | **0.8611 (`18/19`)** |
+| **Judge Correctness / Completeness** (`obs/app`) | 1.0000 / 0.9667 (`15/16`) | 1.0000 / **0.9737 (`19/19`)** | 1.0000 / 0.9533 (`15/18`) |
+| **Mean Attempted Latency** (`n=45`) | 8.972 s | **8.955 s** | 13.546 s |
+| **Mean / P95 Completed Latency** | **6.954 s** / 17.289 s (`35`) | 7.301 s / **12.333 s** (`35`) | 10.471 s / 20.998 s (`30`) |
+| **Gen Calls (Logical / Physical)** | 45 / 45 | 45 / 45 | 88 / 89 |
+| **Observed Gen Tokens** | 64,462 (`35 obs, 10 unk`) | 63,860 (`35 obs, 10 unk`) | 74,232 (`31 comp, 6 part, 8 unk`) |
+| **Semantic Logical Calls** *(8 batches)* | 196 | 203 | 174 |
+
+Combined across systems: **`178` generation logical calls** (`179` physical attempts), **`573` semantic logical calls** (`67` eligible records out of `135`; `68` non-eligible), and **`751` combined logical calls**.
+
+### Quality, Latency, Reliability & Resource Trade-Offs
+
+- **Reliability & Latency (`System B` leads practical balance):** System B matched System A's execution completion (`77.78%`), led binary answer-vs-abstention accuracy (`66.67%`), achieved the lowest completed P95 latency (`12.333s`), and boosted context precision (`0.5632 -> 0.7944`) and faithfulness (`0.8824 -> 0.9430`) without extra LLM calls (`1.00/question`).
+- **Triage & Evidence Precision vs. Timeout Risk (`System C`):** System C led strict behavior accuracy (`64.44%`, scoring `5/5` on both `ambiguous` and `off_topic`) and recorded the highest observed RAGAS means (`0.9657` faithfulness, `0.9000` context precision), but incurred `15/45` failures (`13` timeouts, `12` total failures at `assess_context`) and `11.11%` strict accuracy on `multi_doc` because `12.0 RPM` pacing waits consumed the shared `30s` deadline.
+
+Full tables, failure stages, category breakdowns, semantic token accounting, and provenance hashes are documented in [docs/BENCHMARK_RESULTS_V2.md](docs/BENCHMARK_RESULTS_V2.md) and [data/evaluation/v2_held_out_summary.json](data/evaluation/v2_held_out_summary.json). Historical V1 results remain in [docs/BENCHMARK_RESULTS.md](docs/BENCHMARK_RESULTS.md).
+
+---
+
+## Setup, Startup & Docker Instructions
+
+### Local Environment (Windows PowerShell + `uv`)
 
 ```powershell
-# 1. Install dependencies (including optional extras)
+# 1. Install locked dependencies (Python 3.11.15)
 uv sync --locked --extra ingest --extra eval --extra guardrails
 
-# 2. Copy template and populate free-tier keys (never commit .env)
+# 2. Create local .env from template (never commit .env)
 Copy-Item .env.example .env
 ```
 
-Key `.env` variables:
-- `GEMINI_API_KEY` & `PINECONE_API_KEY` (required for live retrieval/generation)
-- `LLM_GATEWAY_BACKEND=direct_gemini` (default; set `portkey` for local self-hosted Portkey)
-- `DEV_MAX_DAILY_USD=0.0` (application-side safeguard; configure hard caps in vendor dashboards)
-- `LOGFIRE_ENABLED=false`, `LANGSMITH_ENABLED=false`, `OBSERVABILITY_CAPTURE_RAW_TEXT=false`
-
----
-
-## Startup Instructions
-
-### Local Non-Docker Startup (Windows PowerShell)
-
 ```powershell
-# Terminal 1: Start FastAPI backend (set API_ALLOW_LIVE_API=true for live cloud calls)
+# Terminal 1: FastAPI backend (enable live external calls only when intended)
 $env:API_ALLOW_LIVE_API="true"
 uv run --locked --extra eval --extra guardrails uvicorn src.api.app:get_default_app --factory --host 127.0.0.1 --port 8000
 
-# Terminal 2: Start Streamlit UI (run from project root so `src` resolves on sys.path)
+# Terminal 2: Streamlit frontend (from repo root)
 uv run --locked python -m streamlit run src/frontend/app.py --server.port 8501 --browser.gatherUsageStats=false
 ```
 
-### Docker Compose Startup
+### Docker Compose (`docker/`)
 
-> **Prerequisites & Validation Scope:** Requires Docker Desktop with WSL 2 (`linux/amd64`), pre-populated local MiniLM (`${HF_HOME:-${USERPROFILE}/.cache/huggingface}`) and FlashRank (`models/flashrank`) caches mounted read-only, and `.env` (with `API_AUTH_KEY` when `API_AUTH_ENABLED=true` or `API_ALLOW_LIVE_API=true`). Containers run as non-root `appuser` (`10001`), pin `uv==0.11.9` (`--no-cache`) and `portkeyai/gateway@sha256:552b5399...`, enforce offline HF loading (`TRANSFORMERS_OFFLINE=1`, `HF_HUB_OFFLINE=1`), and bind only to `127.0.0.1`. Offline container builds, health/readiness, auth, and `AppTest` UI checks are verified in [docs/DEPLOYMENT_VALIDATION.md](file:///c:/Users/HP/Projects/enterprise-agentic-rag/docs/DEPLOYMENT_VALIDATION.md); normal Compose startup with host `.env`, browser DOM rendering, and live containerized `/ask` calls remain unverified.
+Requires Docker Desktop (WSL 2 `linux/amd64`), pre-populated host Hugging Face (`all-MiniLM-L6-v2`) and `models/flashrank` caches mounted read-only, and `.env`. Containers run as non-root `appuser` (`10001`), enforce offline HF loading, and bind to `127.0.0.1`. See [docs/DEPLOYMENT_VALIDATION.md](docs/DEPLOYMENT_VALIDATION.md) for measured image sizes, offline validation scope, and unverified Compose items.
 
 ```powershell
-# Build backend and frontend images (verified)
-docker compose -f docker/docker-compose.yml build backend
-docker compose -f docker/docker-compose.yml build frontend
-
-# Start FastAPI (:8000) + Streamlit (:8501); frontend waits for backend healthy
+docker compose -f docker/docker-compose.yml build backend frontend
 docker compose -f docker/docker-compose.yml up -d
-
-# Optional: include self-hosted open-source Portkey gateway (:8787)
+# Optional self-hosted Portkey profile (:8787)
 docker compose -f docker/docker-compose.yml --profile portkey up -d
-
-# Shutdown
 docker compose -f docker/docker-compose.yml down
 ```
 
 ---
 
-## API Usage Examples
+## Offline Testing & CI
 
 ```powershell
-# Health & readiness
-curl http://127.0.0.1:8000/health
-curl http://127.0.0.1:8000/ready
+# Lint checks
+uv run --locked --no-sync ruff check .
 
-# Query System C (default)
-curl -X POST http://127.0.0.1:8000/ask -H "Content-Type: application/json" -d "{\"query\": \"What is the maximum size of a Kubernetes ConfigMap?\", \"system\": \"agentic\"}"
+# Full offline regression suite (mocks external APIs; skips local-weight/live tests)
+uv run --locked --no-sync pytest -ra -m "not local_model and not integration"
 ```
 
----
-
-## Evaluation Commands (Development & Held-Out Opt-In)
-
-```powershell
-# System C development benchmark (15 questions, ~90-140 calls at 12 RPM)
-uv run --locked --extra ingest --extra eval python scripts/evaluate.py --system agentic --split dev --candidate-top-k 10 --top-k 5 --per-namespace-top-k 10 --semantic --live --acknowledge-free-tier-eligibility
-
-# Held-out 30-question test split (bounded batches of 10 to stay within free-tier quota)
-uv run --locked --extra ingest --extra eval python scripts/evaluate.py --system agentic --split test --start-index 0 --max-questions 10 --candidate-top-k 10 --top-k 5 --per-namespace-top-k 10 --semantic --live --acknowledge-free-tier-eligibility --allow-held-out-test
-```
+- **Verified local offline regression result (M4.3):** **`445 passed, 1 skipped, 3 deselected, 2 warnings`**.
+- **CI Workflow:** Defined in [.github/workflows/ci.yml](.github/workflows/ci.yml) (`ubuntu-latest`, Python `3.11`, `uv==0.11.9`); remote GitHub Actions execution remains **unverified until this branch is pushed**.
 
 ---
 
-## Corpus Scope, Limitations & Future Improvements
+## Free-Tier & Zero-Budget Safeguards
 
-- **Indexed Corpus:** `9` official documents (`994` Pinecone vectors across `ns-kubernetes` and `ns-networking`). **Intel PDF ingestion and live LlamaParse parsing remain deferred/unverified** in the live index; answerable evaluation questions exclude Intel-specific topics accordingly.
-- **Guardrails Limitation:** Deterministic + NeMo Colang rails provide defense-in-depth and zero-cost filtering, not a guarantee against novel adversarial attacks.
-- **Free-Tier Pacing:** `12.0 RPM` pacing keeps runs within Gemini's `15 RPM` limit; long runs can be split via `--start-index` and `--max-questions`.
-- **Future Improvements:** Ingest Intel technical PDFs via LlamaParse, add hybrid BM25 + dense retrieval, and deploy with a dedicated Redis cache for self-hosted Portkey.
-
----
-
-## Interview Talking Points
-
-1. **Controlled 3-Way Ablation:** Isolating vector retrieval (System A) -> FlashRank cross-encoder reranking over a matched 10-candidate pool (System B, boosting evidence recall `77.78% -> 88.89%` and strict accuracy `46.67% -> 60.00%`) -> LangGraph agentic triage/grading/rewriting (System C).
-2. **Bounded Agentic Execution:** Enforcing a single shared `30s` deadline, `8`-call logical budget (never reset across nodes), max `2` query rewrites, and LangGraph `recursion_limit=20`.
-3. **Zero-Cost Gateway & Security:** Defaulting to `direct_gemini` while supporting self-hosted open-source Portkey with `Retry-After` bounded retries, physical vs. logical call accounting, and `<UNTRUSTED_*>` prompt isolation + NeMo Guardrails.
-4. **Concurrency & Cold-Start Hygiene:** Warming MiniLM and FlashRank once at FastAPI startup while constructing request-scoped gateway budgets and graph state per `/ask` request.
+- `API_ALLOW_LIVE_API=false` by default (rejects live `/ask` calls with HTTP `503` without initializing external clients).
+- `DEV_MAX_DAILY_USD=0.0` blocks non-`direct_gemini` paid gateways and non-`google` providers application-side (vendor billing hard caps remain the user's responsibility).
+- `GUARDRAILS_USE_NEMO_RUNTIME=false`, `LOGFIRE_ENABLED=false`, and `LANGSMITH_ENABLED=false` keep local execution zero-cost and prevent external telemetry egress by default.
+- Evaluation runs share a process-local `12.0 RPM` `RequestPacer` with `portkey_cache_enabled=false` and `portkey_max_retries=0`.
 
 ---
 
-## Repository Structure
+## Detailed Documentation
 
-```text
-enterprise-agentic-rag/
-├── config/
-│   ├── settings.py               # Pydantic BaseSettings, budgets, deadlines, pacing
-│   ├── portkey_config.json       # Self-hosted Portkey Gemini config
-│   └── guardrails/               # NeMo Guardrails YAML, Colang flows, actions.py
-├── data/
-│   ├── registry.json             # Corpus manifest & SHA-256 provenance
-│   └── evaluation/               # dev_questions.json (15) & test_questions.json (30)
-├── docker/
-│   ├── Dockerfile.backend
-│   ├── Dockerfile.frontend
-│   ├── docker-compose.yml
-│   └── docker-compose.portkey.yml
-├── docs/ARCHITECTURE.md
-├── scripts/                      # ask.py, evaluate.py, retrieve_chunks.py, ingest.py
-├── src/
-│   ├── agent/                    # System C LangGraph StateGraph & prompts
-│   ├── api/                      # FastAPI backend (/health, /ready, /ask)
-│   ├── baseline/                 # System A & System B services + citation validator
-│   ├── evaluation/               # Runner, deterministic metrics, RAGAS/Judge, reporting
-│   ├── frontend/                 # Streamlit chat UI & benchmark dashboard
-│   ├── gateway/                  # DirectGemini & resilient Portkey clients
-│   ├── guardrails/               # GuardrailsService (NeMo + deterministic actions)
-│   ├── ingestion/                # Chunking, MiniLM CPU embedder, Pinecone store
-│   ├── logging.py                # Structured JSON logger with secret redaction
-│   ├── observability.py          # Opt-in privacy-safe Logfire & LangSmith manager
-│   └── retrieval/                # PineconeRetriever & FlashRankReranker
-└── tests/unit/                   # Offline unit & integration test suite
-```
+- **V2 Held-Out Benchmark Report:** [docs/BENCHMARK_RESULTS_V2.md](docs/BENCHMARK_RESULTS_V2.md)
+- **Sanitized Machine-Readable Evidence:** [data/evaluation/v2_held_out_summary.json](data/evaluation/v2_held_out_summary.json)
+- **Architecture & V2 Reliability Spec:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- **Docker & Offline Validation Report:** [docs/DEPLOYMENT_VALIDATION.md](docs/DEPLOYMENT_VALIDATION.md)
+- **V2 Experiment Plan & M3 Dev Results:** [data/evaluation/V2_EXPERIMENT_PLAN.md](data/evaluation/V2_EXPERIMENT_PLAN.md)
+- **V2 Held-Out Isolation Protocol:** [data/evaluation/V2_HELD_OUT_PROTOCOL.md](data/evaluation/V2_HELD_OUT_PROTOCOL.md)
+- **Preserved V1 Benchmarks:** [docs/BENCHMARK_RESULTS.md](docs/BENCHMARK_RESULTS.md)
 
-## V2 Core Reliability Updates (`development/v2`)
+---
 
-> **Scope Note:** Published V1 benchmark metrics in [docs/BENCHMARK_RESULTS.md](docs/BENCHMARK_RESULTS.md) reflect the frozen V1 three-call baseline and have not been re-run against live APIs in V2. V2 behavior is verified via deterministic offline regression tests and controlled mocked comparisons.
+## Known Limitations
 
-- **Request-Scoped Execution Telemetry:** [src/telemetry.py](src/telemetry.py) captures partial failure telemetry, stage latencies, evidence stages (`raw`, `reranked`, `approved`, `selected`, `prepared`, `submitted`), and `complete`/`partial`/`unknown` token accounting without masking exceptions or exposing raw text/secrets.
-- **Gateway Connection Pooling & Bounded Retries:** Lazy, reusable HTTPX connection pooling (owned clients closed on `close()`, injected clients left caller-owned), separate `MAX_LLM_CALLS_PER_QUERY` (logical) vs. `MAX_PHYSICAL_ATTEMPTS_PER_QUERY` (physical) budgets, and conservative retry eligibility (auth/quota/unknown-cause `429` and ambiguous read timeouts are never retried; cache hits do not fabricate attempt/token counts).
-- **Strict Context-Grader Validation:** System C validates `relevant_chunk_ids` strictly against guardrail-approved candidates (no silent fallback to all chunks) and verifies exact ID equality before generation.
-- **Opt-In Two-Call Fast Path (`AGENTIC_FAST_INTENT_ROUTING_ENABLED=false`):** Defaults to `false` (preserving the 3-call LLM classification path). When enabled, clearly specific in-domain queries bypass LLM classification after input guardrails (2 calls: `assess_context` + `generate_answer`), while ambiguous, mixed-intent, quoted, or multi-clause inputs fall back to LLM classification. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#11-v2-core-reliability-architecture).
-- **Consistent Guardrails & Truthful Engine Reporting (Milestone 2 & M4.2):** Systems A, B, and C share input, retrieval, and output guardrails (`deterministic_actions`, 0 extra LLM calls, fail-closed `GuardrailEngineError` on engine failure). `GUARDRAILS_USE_NEMO_RUNTIME=true` validates `RailsConfig` while truthfully reporting `engine="deterministic_actions"` (even in Linux Docker where `LLMRails` initializes cleanly, Colang runtime enforcement is not integrated into `GuardrailsService` and a mocked `LLMRails.generate` test did not block injection).
-- **Self-Hosted Portkey Verification (`LLM_GATEWAY_BACKEND`):** `direct_gemini` remains the default backend. `PortkeyGatewayClient` (`portkey_ai==2.3.4`) is offline-verified via `httpx.MockTransport` and via an injected client against self-hosted `portkeyai/gateway@sha256:552b5399...` (`1.15.2`, `127.0.0.1:8787:8787`) with a local mock upstream. Live Gemini forwarding through the default transport, self-hosted caching (returned `DISABLED`), and gateway-side `x-portkey-config` fallback (returned `400`) remain unverified/unsupported; `physical_attempts` does not capture gateway-internal retries.
-- **Privacy-Safe Observability (`LOGFIRE_ENABLED=false`, `LANGSMITH_ENABLED=false`):** Systems A, B, and C emit correlated root and stage-level spans/runs via [src/observability.py](file:///c:/Users/HP/Projects/enterprise-agentic-rag/src/observability.py) using an explicit attribute allowlist (`OBSERVABILITY_CAPTURE_RAW_TEXT=false`), failure-isolated Logfire/LangSmith hooks, and zero network export by default. Verified offline via OpenTelemetry `InMemorySpanExporter` and offline `RunTree` capture; cloud export is unverified.
-- **API Protection, Concurrency & M4.2 Docker Validation (`src/api/`, `docker/`):** Configurable constant-time `API_AUTH_KEY` authentication (required for `APP_ENV=production` and `allow_live_api=True`; forwarded server-side by Streamlit via `RAG_API_KEY`), single-process sliding-window rate limiting (`HTTP 429` + `Retry-After`), non-blocking concurrency admission (`HTTP 503`), streaming body-size enforcement (`HTTP 413`), and narrowly scoped CPU model locks. Hardened Docker images (non-root `appuser`, `2.44 GB` backend, `2.41 GB` frontend), offline health/readiness, internal network connectivity, `401`/`422` auth checks, and Streamlit `AppTest` (`0` exceptions) are documented in [docs/DEPLOYMENT_VALIDATION.md](file:///c:/Users/HP/Projects/enterprise-agentic-rag/docs/DEPLOYMENT_VALIDATION.md); normal Compose `.env` startup, live browser DOM inspection, and live containerized `/ask` remain unverified.
-- **Opt-In Hybrid Dense + Lexical Retrieval (`RETRIEVAL_STRATEGY=dense` default):** Combines MiniLM/Pinecone dense retrieval with a local Okapi BM25 index (`src/retrieval/lexical.py`, `k1=1.5`, `b=0.75`) and 1-based Reciprocal Rank Fusion (`src/retrieval/fusion.py`, `RRF_K=60`) across Systems A, B, and C with zero extra LLM calls. Build the verified local index via `uv run --locked --extra ingest python scripts/build_lexical_index.py` (persisted as validated JSON with corpus/chunking fingerprints; no `pickle`) and compare against local exact cosine on `dev_questions.json` via `uv run --locked --extra ingest --extra eval python scripts/compare_retrieval_dev.py`. Missing or stale lexical indexes fall back explicitly (`executed_strategy="dense_fallback"`). Dense-only remains the default until dev-set evaluation supports switching.
-- **Opt-In Overlap-Aware Context Selection (`CONTEXT_SELECTION_STRATEGY=ranked` default):** Provenance-based selection (`src/baseline/context.py`) excludes lower-ranked chunks with `>= CONTEXT_OVERLAP_THRESHOLD` (`0.65`) span overlap within the same `(document_id, content_hash_sha256, segment_index)` so non-redundant approved chunks can backfill up to `top_k`. FastAPI `lifespan()` warms the read-only lexical index once at startup when `RETRIEVAL_STRATEGY=hybrid`, and `HybridRetriever` bounds lock waiting by the request deadline. Reproducible candidate-budget and context-selection experiments run via `uv run --locked --extra ingest --extra eval python scripts/optimize_retrieval_dev.py` (outputs saved to gitignored `data/evaluation_runs/dev_retrieval_optimization.json`).
-- **V2 Evaluation Datasets & Experiment Plan (`data/evaluation/v2_dev_questions.json`, `V2_EXPERIMENT_PLAN.md`, `V2_HELD_OUT_PROTOCOL.md`):** Preserves V1 `dev_questions.json` (`15`) and `test_questions.json` (`30`) untouched, adds a **30**-question V2 development dataset (`--dataset-version v2`), extends `scripts/evaluate.py` with `--retrieval-strategy`, `--fast-intent-routing`, `--portkey-max-retries`, physical request budget estimates, and warmed hybrid retrieval, and adds `aggregate_evaluation_batches()` for non-overlapping batch aggregation. Live stages remain gated on explicit user approval.
+- **Corpus Scope:** `9` Kubernetes and IETF networking documents (`994` vectors) are indexed; the `3` Intel PDFs / LlamaParse ingestion remain deferred.
+- **Benchmark Methodology:** `v2_test_questions.json` is a same-project post-freeze held-out split (not an independent blind benchmark); LLM-based semantic judging is not human-validated; semantic averages cover only evaluated/applicable subsets (`67/135` eligible records); System A used `per_namespace_top_k=5` vs. `10` in Systems B/C; free-tier variability and `12.0 RPM` pacing inside a `30s` deadline caused substantial timeouts (`13` in System C).
+- **Guardrails & Gateway Scope:** Security enforcement relies on `deterministic_actions`, not Colang `LLMRails` runtime blocking; self-hosted Portkey live Gemini forwarding, caching, and gateway-side fallback remain unverified.
+- **Deployment & Telemetry Scope:** Normal Compose `.env` startup, live browser DOM rendering, live containerized `/ask`, cloud Logfire/LangSmith export, and remote GitHub Actions runs remain unverified.

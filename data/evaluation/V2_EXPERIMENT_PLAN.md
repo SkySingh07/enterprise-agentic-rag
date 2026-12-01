@@ -101,3 +101,25 @@ Append `--live --acknowledge-free-tier-eligibility` to the Stage 1 commands abov
 - **Benchmark execution revision:** `d707676c7a9823a43cd03418e9a0153af4669fb3`.
 - **Preferred deployment candidate (from dev results, not a proven production winner):** `B1` (`flashrank`, `dense`, `top_k=5`, `per_ns_top_k=10`, `candidate_top_k=10`, `ms-marco-MiniLM-L-12-v2`).
 - **Frozen M4 comparison set:** `A` (`baseline`, `dense`, `top_k=5`, `per_ns_top_k=5`), `B1`, and `C2` (`agentic`, `dense`, `fast_intent_routing=True`, `top_k=5`, `per_ns_top_k=10`, `candidate_top_k=10`), all with `direct_gemini`, `google/gemini-3.1-flash-lite`, `temp=0.0`, `portkey_max_retries=0`, `portkey_cache_enabled=False`, `request_timeout_seconds=30`, `eval_requests_per_minute=12.0`, `DEV_MAX_DAILY_USD=0.0`.
+
+---
+
+## 8. M4.1 Held-Out Evaluation Completion & Final Artifact Provenance
+
+> [!NOTE]
+> **M4.1 Evaluation Complete:** Held-out generation (`45` questions per system) and `8` semantic evaluation batches (`67/135` eligible records) completed in the isolated frozen evaluation worktree. Historical M3 development results and unmet targets in Section 7 remain preserved as recorded.
+
+- **Frozen Held-Out Git Revision:** `6c3f67c0561b8114b1080277254c17caebef9f59` (`git_dirty=false`)
+- **Held-Out Dataset (`45` Questions):** `data/evaluation/v2_test_questions.json` (SHA-256 `258e485c9ef069006a5fd5a246da9ae2219cc2447049c5760e23233dc8d9b644`)
+- **Full Benchmark Report:** [docs/BENCHMARK_RESULTS_V2.md](../../docs/BENCHMARK_RESULTS_V2.md)
+- **Sanitized Machine-Readable Release Evidence:** [v2_held_out_summary.json](v2_held_out_summary.json)
+
+### Final Consolidated Held-Out Artifact Provenance
+
+| System | Verified Consolidated Run ID | Source Runs | Semantic Checkpoints (`m41_semantic/`) |
+| :--- | :--- | :--- | :--- |
+| **System A (`baseline`)** | `20261201T031713Z_system_a_baseline_test_verified` | `ecf0ff45`, `0180e4ad`, `76ef439f` | `system_a_baseline_batch_01..03.json` (`24` eligible, `196` calls) |
+| **System B (`flashrank`)** | `20261201T031713Z_system_b_flashrank_test_verified` | `72c01f08` | `system_b_flashrank_batch_01..03.json` (`24` eligible, `203` calls) |
+| **System C (`agentic`)** | `20261201T031713Z_system_c_agentic_test_verified` | `9f1e05c4`, `0c924a08`, `6bdb65d1` | `system_c_agentic_batch_01..02.json` (`19` eligible, `174` calls) |
+
+- **Held-Out Headline Summary (`n=45`):** Completion `35/45` (`A`), `35/45` (`B`), `30/45` (`C`); Strict accuracy `44.44%` (`A`), `48.89%` (`B`), `64.44%` (`C`); Binary accuracy `60.00%` (`A`), `66.67%` (`B`), `64.44%` (`C`); Combined logical LLM calls `751` (`178` generation + `573` semantic). Exact SHA-256 digests and unrounded metrics are recorded in [v2_held_out_summary.json](v2_held_out_summary.json) and [docs/BENCHMARK_RESULTS_V2.md](../../docs/BENCHMARK_RESULTS_V2.md).
