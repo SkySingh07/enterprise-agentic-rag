@@ -1,0 +1,4 @@
+data/evaluation/dev_questions.json text eol=crlf
+data/evaluation/test_questions.json text eol=crlf
+data/evaluation/v2_dev_questions.json text eol=crlf
+data/evaluation/v2_test_questions.json text eol=crlf
