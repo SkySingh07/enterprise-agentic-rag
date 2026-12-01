@@ -28,6 +28,7 @@ from src.retrieval.models import RetrievalResult, RetrievedChunk
 from src.retrieval.retriever import HybridRetriever
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+_RAW_ROOT = _REPO_ROOT / "data" / "raw"
 
 
 def test_v1_hashes_preserved_and_v2_dev_dataset_valid() -> None:
@@ -52,11 +53,6 @@ def test_v1_hashes_preserved_and_v2_dev_dataset_valid() -> None:
     assert v2_dev.dataset_version == "v2-dev-1.0"
     assert len(v2_dev.questions) == 30
 
-    verify_dataset_evidence(
-        v2_dev,
-        manifest_path=_REPO_ROOT / "data" / "corpus_manifest.json",
-        raw_root=_REPO_ROOT / "data" / "raw",
-    )
     validate_category_distribution(
         v2_dev,
         {
@@ -80,6 +76,20 @@ def test_v1_hashes_preserved_and_v2_dev_dataset_valid() -> None:
         threshold=0.95,
     )
     assert len(flagged) > 0
+
+
+def test_v2_dev_dataset_evidence_matches_local_raw_corpus() -> None:
+    """Verify V2 dev source hashes and verbatim evidence slices locally."""
+    if not _RAW_ROOT.exists():
+        pytest.skip("Local data/raw corpus not present")
+
+    v2_dev_path = _REPO_ROOT / "data" / "evaluation" / "v2_dev_questions.json"
+    v2_dev = load_evaluation_dataset(v2_dev_path)
+    verify_dataset_evidence(
+        v2_dev,
+        manifest_path=_REPO_ROOT / "data" / "corpus_manifest.json",
+        raw_root=_RAW_ROOT,
+    )
 
 
 def test_v2_dry_run_planning_and_held_out_safeguard(
